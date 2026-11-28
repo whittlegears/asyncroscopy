@@ -24,6 +24,12 @@ from asyncroscopy.instruments.electron_microscope.digital_twin import (
 class DigitalTwinTilt(DigitalTwin):
     """Silicon FIB-lamella twin with an imperfect, displaced tilt axis."""
 
+    SIMULATION_NOTES = {
+        "sample": "silicon FIB lamella on an imperfect, displaced tilt axis",
+        "image_responds_to": ["stage x/y/z", "stage alpha/beta tilt", "defocus (blur from defocus minus true focus)", "field of view"],
+        "image_ignores": ["corrector"],
+    }
+
     acquisition_save_directory = device_property(
         dtype=str,
         default_value=DEFAULT_ACQUISITION_DIR,

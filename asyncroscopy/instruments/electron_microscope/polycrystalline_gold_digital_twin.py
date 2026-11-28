@@ -32,6 +32,12 @@ class GrainParameters:
 class PolycrystallineGoldDigitalTwin(DigitalTwin):
     """Atomistic FCC Au grains rendered through a digital-twin corrector probe."""
 
+    SIMULATION_NOTES = {
+        "sample": "atomistic polycrystalline FCC gold slab (volume_size_xy_nm x volume_thickness_nm)",
+        "image_responds_to": ["stage x/y", "field of view", "corrector aberrations, including C1 set by set_defocus"],
+        "image_ignores": ["stage z", "stage alpha/beta tilt"],
+    }
+
     volume_size_xy_nm = device_property(dtype=float, default_value=200.0)
     volume_thickness_nm = device_property(dtype=float, default_value=20.0)
     grain_size_angstrom = device_property(dtype=float, default_value=10.0)

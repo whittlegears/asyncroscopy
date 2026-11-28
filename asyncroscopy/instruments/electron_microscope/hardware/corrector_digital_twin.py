@@ -11,17 +11,23 @@ from tango.server import device_property
 from asyncroscopy.instruments.electron_microscope.hardware.corrector import CORRECTOR, ROUND_ABERRATIONS
 
 
+# The starting state: pyTEMlib's Spectra300 target aberrations at 200 kV,
+# written in CEOS (Haider) notation, in meters, as a real CEOS tableau reports them.
+# ceos_to_pytemlib() turns these back into pyTEMlib's target values exactly
+# (tests/test_correction_score.py checks this). Before 2026-11-28 the pyTEMlib
+# (Krivanek) numbers were stored here under CEOS names, which made B2, S3, B4
+# and D4 wrong once they were converted.
 DEFAULT_ABERRATIONS = {
     "WD": [0.0, 0.0],
     "C1": [0.0],
     "A1": [0.0, 0.38448128113770325e-9],
-    "B2": [-68.45251255685642e-9, 64.85359774641199e-9],
+    "B2": [-22.817504185618805e-9, -21.617865915470663e-9],
     "A2": [11.667578600494137e-9, -29.775627778458194e-9],
     "C3": [123.0e-9],
-    "S3": [95.3047364258614e-9, -189.72105710231244e-9],
+    "S3": [23.82618410646535e-9, 47.43026427557811e-9],
     "A3": [-47.45099594807912e-9, -94.67424667529909e-9],
-    "D4": [-905.31842572806e-9, 981.316128853203e-9],
-    "B4": [4021.8433526960034e-9, 131.72716642732158e-9],
+    "D4": [804.3686705392007e-9, -26.345433285464317e-9],
+    "B4": [-181.063685145612e-9, -196.26322577064062e-9],
     "A4": [-4702.390968272048e-9, -208.25028574642903e-9],
 }
 

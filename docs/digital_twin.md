@@ -35,6 +35,26 @@ Each twin is a subclass of `DigitalTwin` with its own config:
 | `DigitalTwinTilt` | `configs/digital_twin_tilt.yaml` | Silicon FIB-lamella tilt and diffraction |
 | `PolycrystallineGoldDigitalTwin` | `configs/polycrystalline_gold.yaml` | Atomistic FCC gold grains through a twin corrector probe |
 
+### What each twin's images respond to
+
+The twins differ in which controls change the image. A focus or correction score can only improve on a twin whose images follow that control.
+
+| Class | Images respond to | Images ignore |
+|---|---|---|
+| `DigitalTwin` | stage x/y, alpha/beta tilt, field of view | defocus, stage z, corrector (fixed Spectra300 target probe) |
+| `DigitalTwinParticles` | stage x/y, alpha/beta tilt, field of view | defocus, corrector (fixed Spectra300 target probe) |
+| `DigitalTwinDiffraction` | stage x/y, field of view, beam position | defocus, corrector |
+| `DigitalTwinTilt` | stage x/y/z, alpha/beta tilt, defocus, field of view | corrector |
+| `PolycrystallineGoldDigitalTwin` | stage x/y, field of view, corrector aberrations (`set_defocus` sets C1) | stage z, alpha/beta tilt |
+
+Each class states this in its `SIMULATION_NOTES`. You can see it in three places:
+
+- `get_parameters` returns it under `simulation`, with the twin class and sample seed.
+- Every HDF5 file a twin saves has it as the `simulation` file attribute. TIFF output does not have it.
+- When the MCP server starts, it prints one `SIMULATED INSTRUMENT:` line per twin. It also sends the same text as the MCP server instructions to every agent that connects. On real hardware it prints nothing.
+
+A new twin class must state its own `SIMULATION_NOTES`. Without them it reports "not audited".
+
 `DigitalTwinDiffraction` keeps the HAADF overview, fixes the field of view at 500 nm, and saves a diffraction pattern at the beam position with `acquire_camera_image()`. If the beam is not on a nanoparticle, it waits 3 seconds and saves detector noise. It uses `abTEM` with a small Au FCC unit cell, and `ase` for the structure.
 
 The diffraction and tilt twins need the optional simulation packages:
@@ -45,7 +65,7 @@ uv sync --extra diffraction
 
 ## Corrector twin
 
-`DigitalTwinCorrector` (`hardware/corrector_digital_twin.py`) stands in for a CEOS corrector. It is meant for testing code, not for simulating corrector physics. Corrections are exact and the readout has no noise unless you set `measurement_noise_fraction`. What it does copy is the shape of the real CEOS replies, so code that works on the twin also works on the hardware:
+`DigitalTwinCorrector` (`hardware/corrector_digital_twin.py`) stands in for a CEOS corrector. It starts at pyTEMlib's Spectra300 target aberrations, written in CEOS notation. Converted with `ceos_to_pytemlib`, they give pyTEMlib's target probe exactly. Before 2026-11-28 the pyTEMlib numbers were stored under CEOS names, so B2, S3, B4 and D4 came out wrong after conversion. It is meant for testing code, not for simulating corrector physics. Corrections are exact and the readout has no noise unless you set `measurement_noise_fraction`. What it does copy is the shape of the real CEOS replies, so code that works on the twin also works on the hardware:
 
 - `acquire_tableau` accepts only `Fast`, `Standard` or `Enhanced` (case-sensitive) and an angle above 0 mrad. The CEOS defaults are 9, 18 and 34 mrad.
 - Each tableau type reports only the aberrations it fits. `Fast` gives C1, A1, A2 and B2. `Standard` adds C3, A3, S3 and A4. `Enhanced` adds D4 and B4. WD is included in all three.

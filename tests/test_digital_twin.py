@@ -42,6 +42,15 @@ class TestDigitalTwin:
         assert "scan" in parameters["device_proxies"]
         assert "detectors" not in parameters, "device roles must not be published as detectors"
 
+    def test_get_parameters_says_which_twin_and_what_its_images_ignore(self, twin_proxy: tango.DeviceProxy):
+        import json
+
+        simulation = json.loads(twin_proxy.get_parameters())["simulation"]
+
+        assert simulation["simulated"] is True
+        assert simulation["twin_class"] == "DigitalTwin"
+        assert "defocus" in simulation["image_ignores"]
+
     def test_get_image_returns_saved_hdf5(self, twin_proxy: tango.DeviceProxy, scan_proxy: tango.DeviceProxy):
         scan_proxy.imsize = 32
         scan_proxy.dwell_time = 1e-6

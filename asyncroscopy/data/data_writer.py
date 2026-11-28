@@ -164,6 +164,9 @@ def save_acquisition(
         attrs.update(attrs_list[index] or {})
         datasets.append({"name": name, "source": source, "attrs": attrs})
 
+    simulation_info = getattr(device, "_simulation_info", None)
+    if callable(simulation_info):  # a digital twin: record which one made this file
+        file_attrs = {**(file_attrs or {}), "simulation": simulation_info()}
     save_acquisition_hdf5(path, datasets, file_attrs=file_attrs)
     return data_server.register_path(str(path)) if data_server is not None else str(path)
 

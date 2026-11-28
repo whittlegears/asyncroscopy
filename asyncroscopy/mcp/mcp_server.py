@@ -655,6 +655,48 @@ class MCPServer:
             self._failures[tool_name] = (signature, count, now)
         return count
 
+    def _simulators(self) -> list[dict]:
+        """The digital twins behind these tools, from each device's get_parameters "simulation" block."""
+        # Asked of every discovered device, even where get_parameters is hidden from
+        # agents: this is the server describing itself, not an agent's call.
+        found = []
+        for device_names in self._devices_by_class.values():
+            for device_name in device_names:
+                try:
+                    proxy = DeviceProxy(device_name)
+                    proxy.set_timeout_millis(COMMAND_TIMEOUT_MILLIS)
+                    simulation = json.loads(proxy.get_parameters()).get("simulation")
+                except Exception:
+                    continue  # not every device answers; the tools still work
+                if simulation:
+                    found.append({"device": device_name, **simulation})
+        return found
+
+    @staticmethod
+    def _describe_simulator(sim: dict) -> str:
+        def joined(value):
+            return value if isinstance(value, str) else ", ".join(value)
+
+        return (
+            f"{sim['device']} is a digital twin ({sim['twin_class']}, sample seed {sim.get('sample_seed')}): "
+            f"{sim.get('sample', 'sample not described')}. Its images respond to: {joined(sim['image_responds_to'])}. "
+            f"They ignore: {joined(sim['image_ignores'])}."
+        )
+
+    def _announce_simulators(self) -> None:
+        """Tell the person (stdout) and every connecting agent (MCP instructions) which twin is in use."""
+        simulators = self._simulators()
+        if not simulators:
+            return
+        lines = [self._describe_simulator(sim) for sim in simulators]
+        for line in lines:
+            print(f"SIMULATED INSTRUMENT: {line}", flush=True)
+        self.mcp._mcp_server.instructions = (
+            "These tools drive a simulated microscope, not real hardware. "
+            + " ".join(lines)
+            + " Changing a control the images ignore cannot change an image score."
+        )
+
     def _find_tools(self) -> dict[str, dict[str, tuple[Callable, CommandInfo]]]:
         """Discover tools by querying Tango DB for devices and their commands.
 
@@ -835,6 +877,8 @@ class MCPServer:
                     if self.verbose:
                         print(f"Failed to wrap {dev_class}.{command_name}: {e}")
                         traceback.print_exc()
+
+        self._announce_simulators()
 
         # Printed unconditionally (unlike the verbose summary below) so GUIs can
         # parse the final count from stdout even when quiet mode is on.

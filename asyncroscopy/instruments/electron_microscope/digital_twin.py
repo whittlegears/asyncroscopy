@@ -27,6 +27,17 @@ class DigitalTwin(ElectronMicroscope):
     Persistent ASE-backed sample simulation with stage-coupled viewport rendering.
     """
 
+    # What the rendered STEM image depends on, as audited on 2026-11-28. Each twin
+    # class states its own; a subclass that does not is reported as not audited.
+    # get_parameters, every saved acquisition and the MCP server's startup banner
+    # carry this, so a person or agent can tell which twin made an image and
+    # which controls can change it.
+    SIMULATION_NOTES = {
+        "sample": "a few Au/Pt/Fe nanoparticles in a small box (sample_size_xy, default 6 nm)",
+        "image_responds_to": ["stage x/y", "stage alpha/beta tilt", "field of view"],
+        "image_ignores": ["defocus", "stage z", "corrector (probe fixed at pyTEMlib's Spectra300 target)"],
+    }
+
     # ------------------------------------------------------------------
     # Device properties — configure in Tango DB per deployment
     # ------------------------------------------------------------------
@@ -711,8 +722,17 @@ class DigitalTwin(ElectronMicroscope):
             "spectrum_detectors": ["eds"],
             "camera_detectors": sorted(CAMERA._CAMERA_DETECTORS),
             **self._viewport_metadata(),
+            "simulation": self._simulation_info(),
         }
         return json.dumps(parameters)
+
+    def _simulation_info(self) -> dict:
+        """Which twin this is and what its images can respond to (see SIMULATION_NOTES)."""
+        cls = type(self)
+        notes = cls.__dict__.get("SIMULATION_NOTES")
+        if notes is None:
+            notes = {"image_responds_to": "not audited", "image_ignores": "not audited"}
+        return {"simulated": True, "twin_class": cls.__name__, "sample_seed": int(self.sample_seed), **notes}
 
     @command(dtype_out=str)
     def get_ground_truth(self) -> str:

@@ -24,6 +24,12 @@ class DigitalTwinParticles(DigitalTwin):
     dedicated detector devices and read via DeviceProxy at acquisition time.
     """
 
+    SIMULATION_NOTES = {
+        "sample": "voxel world of oriented Au/Pt/Fe nanoparticles",
+        "image_responds_to": ["stage x/y", "stage alpha/beta tilt", "field of view"],
+        "image_ignores": ["defocus", "corrector (probe fixed at pyTEMlib's Spectra300 target)"],
+    }
+
     # ------------------------------------------------------------------
     # Device properties — configure in Tango DB per deployment
     # ------------------------------------------------------------------

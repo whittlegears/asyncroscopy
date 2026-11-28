@@ -28,6 +28,12 @@ AMORPHOUS_EDGE_WIDTH_PX = 5.0
 class DigitalTwinDiffraction(DigitalTwin):
     """Digital twin that pairs a HAADF nanoparticle overview with local diffraction."""
 
+    SIMULATION_NOTES = {
+        "sample": "nanoparticle HAADF overview with local diffraction patterns",
+        "image_responds_to": ["stage x/y", "field of view", "beam position (diffraction)"],
+        "image_ignores": ["defocus", "corrector"],
+    }
+
     acquisition_save_directory = device_property(
         dtype=str,
         default_value=DEFAULT_ACQUISITION_DIR,

@@ -93,6 +93,14 @@ def test_twin_default_aberrations_score_without_error():
     assert set(score.gain_if_corrected_mrad) >= {"C1", "C3", "S3", "A3", "D4", "B4", "A4"}
 
 
+def test_twin_defaults_are_the_pytemlib_target_in_ceos_notation():
+    """The corrector twin starts at pyTEMlib's Spectra300 target probe once converted."""
+    target = probe_tools.get_target_aberrations("Spectra300", 200000)
+    converted = ceos_to_pytemlib(DEFAULT_ABERRATIONS)
+
+    assert converted == pytest.approx({key: float(target[key]) for key in converted}, abs=1e-9)
+
+
 def test_conversion_to_pytemlib_gives_the_same_aberration_function():
     """pyTEMlib's make_chi on the converted values equals chi on the CEOS values, for every term."""
     rng = np.random.default_rng(7)

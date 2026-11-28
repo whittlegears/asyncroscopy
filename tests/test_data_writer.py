@@ -158,3 +158,24 @@ def test_scan_attrs_records_frame_timing():
     assert attrs["frame_time_s"] == pytest.approx(2e-6 * 256 * 256)
     assert attrs["pixel_size_m"] == 1e-10
     assert attrs["acquisition_start_utc"].startswith("2026-11-27")
+
+
+def test_a_digital_twin_acquisition_records_which_twin_made_it(tmp_path):
+    class Twin:
+        def _simulation_info(self):
+            return {"simulated": True, "twin_class": "DigitalTwin", "image_ignores": ["defocus"]}
+
+    image = np.zeros((2, 2), dtype=np.float32)
+
+    path = save_acquisition(Twin(), FakeDataServer(tmp_path), "stem_image", ["HAADF"], [image], file_attrs={"kept": 1})
+
+    with h5py.File(path, "r") as h5:
+        assert json.loads(h5.attrs["simulation"])["twin_class"] == "DigitalTwin"
+        assert h5.attrs["kept"] == 1
+
+
+def test_real_instrument_acquisitions_carry_no_simulation_record(tmp_path):
+    path = save_acquisition(object(), FakeDataServer(tmp_path), "stem_image", ["HAADF"], [np.zeros((2, 2))])
+
+    with h5py.File(path, "r") as h5:
+        assert "simulation" not in h5.attrs

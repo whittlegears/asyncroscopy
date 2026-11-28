@@ -667,3 +667,51 @@ class TestMCPSpectrumPreview:
         assert server._augment_with_preview("get_stage", "[0.0,0.0]") == "[0.0,0.0]"
         assert server._augment_with_preview("acquire_spectrum", "") == ""
         assert server._augment_with_preview("acquire_spectrum", 42) == 42
+
+
+class TestSimulatorAnnouncement:
+    """The server says which digital twin it drives, to the person and to every agent."""
+
+    @staticmethod
+    def _server(monkeypatch, parameters_by_device: dict[str, dict | Exception]):
+        import json as _json
+        from mcp.server.fastmcp import FastMCP
+        from asyncroscopy.mcp import mcp_server as module
+
+        class FakeProxy:
+            def __init__(self, name):
+                self.name = name
+
+            def set_timeout_millis(self, _ms):
+                pass
+
+            def get_parameters(self):
+                value = parameters_by_device[self.name]
+                if isinstance(value, Exception):
+                    raise value
+                return _json.dumps(value)
+
+        monkeypatch.setattr(module, "DeviceProxy", FakeProxy)
+        server = MCPServer.__new__(MCPServer)
+        server.mcp = FastMCP("test")
+        server._devices_by_class = {"DigitalTwin": list(parameters_by_device)}
+        return server
+
+    def test_agents_and_people_are_told_the_instrument_is_a_twin(self, monkeypatch, capsys) -> None:
+        simulation = {"simulated": True, "twin_class": "DigitalTwin", "sample_seed": 12345, "sample": "particles",
+                      "image_responds_to": ["stage x/y"], "image_ignores": ["defocus", "stage z"]}
+        server = self._server(monkeypatch, {"asyncroscopy/digitaltwin/default": {"simulation": simulation}})
+
+        server._announce_simulators()
+
+        assert "simulated microscope" in server.mcp.instructions
+        assert "DigitalTwin" in server.mcp.instructions and "defocus, stage z" in server.mcp.instructions
+        assert "SIMULATED INSTRUMENT: asyncroscopy/digitaltwin/default is a digital twin (DigitalTwin" in capsys.readouterr().out
+
+    def test_real_hardware_and_silent_devices_announce_nothing(self, monkeypatch, capsys) -> None:
+        server = self._server(monkeypatch, {"a/real/scope": {"manufacturer": "Thermo"}, "a/broken/device": RuntimeError("down")})
+
+        server._announce_simulators()
+
+        assert server.mcp.instructions is None
+        assert "SIMULATED" not in capsys.readouterr().out
