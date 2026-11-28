@@ -564,6 +564,22 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                     },
                 },
                 {
+                    # Maps the tuner twin, whose specimen height changes across the stage, refocusing with its Tuner.
+                    "name": "asyncroscopy/mapper/refocus",
+                    "properties": {
+                        "microscope_device_address": "asyncroscopy/digitaltwin/tuner",
+                        "scan_device_address": "asyncroscopy/scan/tuner",
+                        "stage_device_address": "asyncroscopy/stage/tuner",
+                        "sample_device_address": "",
+                        "tuner_device_address": "asyncroscopy/tuner/default",
+                        "output_directory": prop_path(job_dir / "refocus" / "maps"),
+                        "state_directory": prop_path(job_dir / "refocus" / "state"),
+                        "trace_path": prop_path(job_dir / "refocus" / "trace.jsonl"),
+                        "estimate_move_s": 1.0,
+                        "simulated": True,
+                    },
+                },
+                {
                     "name": "asyncroscopy/mapper/lease",
                     "properties": {
                         "microscope_device_address": "asyncroscopy/digitaltwin/mapping",

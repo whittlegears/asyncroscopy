@@ -57,7 +57,7 @@ from asyncroscopy.registry import Registry
 
 # Plan fields every profile takes.
 GENERIC_PLAN_FIELDS = frozenset({
-    "dry_run", "box_m", "size_m", "centre_m", "fov_m", "overlap", "order", "label", "stitch", "find_regions", "revisit", "zoom", "budgets", "drift",
+    "dry_run", "box_m", "size_m", "centre_m", "fov_m", "overlap", "order", "label", "stitch", "find_regions", "revisit", "zoom", "budgets", "drift", "refocus",
 })
 GENERIC_PLAN_DEFAULTS = {"overlap": 0.15, "order": "serpentine", "stitch": True, "find_regions": 0}
 TIME_BUDGET = "time_s"  # every profile can budget the Mapper's estimate of the whole job's duration
@@ -356,6 +356,9 @@ class InstrumentProfile:
     # One that cannot leaves image_shift_limit_m as None, and a plan asking for tracking is refused at reserve.
     image_shift_limit_m: float | None = None
     image_shift_commands: tuple = ()
+
+    # A profile whose instrument has a focus the Tuner can tune says so, and only then may a plan refocus (refocus.py).
+    can_refocus: bool = False
 
     def get_image_shift(self, job: dict) -> list[float]:
         """The image shift [x, y] in metres now."""

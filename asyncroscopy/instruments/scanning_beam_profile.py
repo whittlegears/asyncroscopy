@@ -25,6 +25,7 @@ from typing import Any
 
 import tango
 
+from asyncroscopy.jobs.mapping import refocus
 from asyncroscopy.jobs.mapping.plan import stated_dose
 from asyncroscopy.jobs.mapping.profile import Cost, InstrumentProfile, Setting
 from asyncroscopy.routines.beam import DEFAULT_MAX_BEAM_CURRENT_AGE_S, BeamCurrentRefused, beam_current, beam_path_blocked, check_current_at_start
@@ -51,6 +52,7 @@ class ScanningBeamProfile(InstrumentProfile):
     plan_example = {"size_m": [6e-7, 6e-7], "fov_m": 1.6e-7}  # a 600 nm square around the current stage position
     image_fields = frozenset({"imsize", "dwell_s", "detectors"})
     budget_fields = {"dose_budget_e_per_a2": DOSE_BUDGET}
+    can_refocus = True
     settings = BEAM_SETTINGS
     needs = {"microscope_device_address": BEAM_COMMANDS}
     # The instrument_type values this profile drives. A plan for any other instrument is refused at reserve.
@@ -183,10 +185,14 @@ class ScanningBeamProfile(InstrumentProfile):
         revisit_dose = frame_dose(current, revisit["dwell_s"], revisit["fov_m"], revisit["imsize"]) if revisit else 0.0
         # EDS spectra park the beam inside a tile, so their dose is added on top of the tile's frames.
         spectra_dose = self._spectra_dose(p, current, fov, exposures)
-        max_dose = tile_dose + revisit_dose + spectra_dose
-        parts = f"{tile_dose:.3g} from overlapping tiles" + (f" plus {spectra_dose:.3g} from EDS spectra" if spectra_dose else "") + (f" plus {revisit_dose:.3g} from a revisit image" if revisit else "")
+        # A refocus sits on a tile and images no more than it, so a spot gets at most one per tile covering it.
+        refocus_dose = refocus.dose_per_spot(p, exposures)
+        max_dose = tile_dose + revisit_dose + spectra_dose + refocus_dose
+        parts = (f"{tile_dose:.3g} from overlapping tiles" + (f" plus {spectra_dose:.3g} from EDS spectra" if spectra_dose else "")
+                 + (f" plus {refocus_dose:.3g} from refocusing" if refocus_dose else "") + (f" plus {revisit_dose:.3g} from a revisit image" if revisit else ""))
         # List only the remedies that apply to this plan. An agent told to widen a revisit the plan lacks may add one.
-        remedies = ["lower dwell_s or overlap"] + (["lower eds_exposure_s"] if spectra_dose else []) + (["widen revisit fov_m"] if revisit else [])
+        remedies = (["lower dwell_s or overlap"] + (["lower eds_exposure_s"] if spectra_dose else [])
+                    + (["lower refocus.dose_budget_e_per_a2 or raise refocus.every_tiles"] if refocus_dose else []) + (["widen revisit fov_m"] if revisit else []))
         advice = ", ".join(remedies) + "; the budget is the user's: give dose_budget_e_per_a2 only when they set a limit"
         extra = {
             "max_dose_e_per_a2": round(max_dose, 3),
@@ -196,6 +202,8 @@ class ScanningBeamProfile(InstrumentProfile):
         }
         if revisit:
             extra["revisit_dose_e_per_a2"] = round(revisit_dose, 3)
+        if refocus_dose:
+            extra["refocus_dose_e_per_a2"] = round(refocus_dose, 3)
         if spectra_dose:
             extra["eds_dose_e_per_a2"] = round(spectra_dose, 3)
             extra["note"] = f"max_dose_e_per_a2 includes the EDS spectra's parked-beam dose, counted over {EDS_DOSE_SPREAD_M:.2g} m squares (asyncroscopy.routines.dose.EDS_DOSE_SPREAD_M)."

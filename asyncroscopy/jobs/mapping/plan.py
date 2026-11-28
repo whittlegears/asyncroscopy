@@ -25,7 +25,7 @@ import numpy as np
 from asyncroscopy.contracts import load, validate
 from asyncroscopy.routines.grid import EDGE_TOLERANCE_M, compact_grid, grid_axes, tile_at
 
-from . import live_drift
+from . import live_drift, refocus
 from .profile import GENERIC_PLAN_DEFAULTS, GENERIC_PLAN_FIELDS, TIME_BUDGET, Cost, InstrumentProfile
 from .stitch_service import StitchService
 
@@ -198,6 +198,7 @@ def _resolve_tiles(plan: dict, profile: InstrumentProfile, env: PlanEnvironment)
     grid = compact_grid(*grid_axes([x_min, x_max, y_min, y_max], tile_w, float(p["overlap"]), limit=int(env.max_tiles), fov_y=tile_h if tile_h != tile_w else None))
     tiles = grid["rows"] * grid["cols"]
     live_drift.resolve(p, profile, (tile_w, tile_h), tiles)
+    refocus.resolve(p, profile, (tile_w, tile_h))
     if tiles == 1:
         # One tile is an image and not a map. It usually means the area's size was put in fov_m.
         raise ValueError(f"fov_m {fov:.3g} m covers the whole area, so the map would be one tile; fov_m is the field of view of each tile (2e-7 when the request gives no tile size). To image given places, use a revisit plan: {{\"revisit\": {{\"fov_m\": ..., \"points\": [[x, y], ...]}}}}")
@@ -243,6 +244,8 @@ def _resolve_revisit_only(plan: dict, profile: InstrumentProfile, env: PlanEnvir
         raise ValueError(f"a revisit-only plan takes no tiles: leave out {' and '.join(tile_only)}, or give an area to map")
     if live_drift.tracking(p):
         raise ValueError("live drift tracking (drift.track) corrects tiles of a map, and a revisit-only plan has none: leave out drift")
+    if p.get("refocus") is not None:
+        raise ValueError("refocus runs every few tiles of a map, and a revisit-only plan has none: leave out refocus")
     profile.resolve(p)
     if "fov_m" not in revisit:
         # Read the field of view from the instrument when the plan gives none.

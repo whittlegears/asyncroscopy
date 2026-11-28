@@ -182,6 +182,23 @@
         }
       }
     },
+    "refocus": {
+      "type": "object",
+      "description": "Refocus during the map (off by default): before the first tile and every every_tiles-th tile after it, a Tuner job tunes the focus at that tile. The map's dose estimate counts each refocus's dose_budget_e_per_a2. The Tuner must accept the refocus plan at reserve. A failed refocus leaves the focus as it was and the map goes on. Fields other than every_tiles go to the Tuner (corrections, strategy, focus_range_m, imsize, dwell_s, metric, fov_m no larger than a tile).",
+      "required": ["every_tiles", "dose_budget_e_per_a2"],
+      "additionalProperties": false,
+      "properties": {
+        "every_tiles": {"type": "integer", "minimum": 1, "description": "Refocus before tile 0 and every this many tiles after it."},
+        "dose_budget_e_per_a2": {"type": "number", "exclusiveMinimum": 0, "description": "The most dose one refocus may give (e/A^2); the Tuner refuses a plan over it."},
+        "corrections": {"type": "array", "items": {"enum": ["focus", "stigmation"]}, "description": "What each refocus tunes (default: focus)."},
+        "strategy": {"type": "string", "description": "The Tuner's strategy (default vendor_autofocus; image_metric uses the images)."},
+        "focus_range_m": {"type": "number", "exclusiveMinimum": 0, "description": "How far from the current defocus one refocus may search."},
+        "imsize": {"type": "integer", "minimum": 16, "description": "Image width of the refocus frames."},
+        "dwell_s": {"type": "number", "exclusiveMinimum": 0, "description": "Dwell time of the refocus frames."},
+        "metric": {"type": "string", "description": "The image_metric strategy's sharpness metric."},
+        "fov_m": {"type": "number", "exclusiveMinimum": 0, "description": "Field of view of the refocus frames (default and maximum: the tile's)."}
+      }
+    },
     "revisit": {
       "type": "object",
       "additionalProperties": false,

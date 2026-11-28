@@ -81,6 +81,24 @@ The stitch fits drift after the map, and revisits extrapolate that fit. A plan c
 
 **This proof is circular.** The tracker recovers the twin's own drift model: steady linear drift with Gaussian stage noise, on a sample with plenty of texture. It shows the loop and its limits work. It does not show accuracy on an instrument, where drift changes rate, settles after a move, and may fight Velox's own drift correction. Measure the drift series at first light (`calibration/drift_series.py`) before trusting it.
 
+### Refocus during a map
+
+Over a large map the focus wanders: the specimen is not flat, and the column drifts. A plan can refocus as it goes with `"refocus"`. It is off by default.
+
+```json
+{"box_m": [-1e-6, 1e-6, -1e-6, 1e-6], "fov_m": 2e-7, "refocus": {"every_tiles": 10, "dose_budget_e_per_a2": 300}}
+```
+
+- **What it does.** Before the first tile, and then before every `every_tiles`-th tile, the Mapper runs one job on its Tuner (`tuner_device_address`, default `asyncroscopy/tuner/default`) at that tile's position, after the stage move and before the acquisition. The Tuner bounds each focus step, counts its own dose, keeps the better focus, and puts the field of view and scan settings back. The Tuner must drive the same microscope as the Mapper.
+- **The refocus plan.** `every_tiles` and `dose_budget_e_per_a2` (the most dose one refocus may give) are required. Every other field goes to the Tuner as in a Tuner plan ([autofocus.md](autofocus.md)): `corrections`, `strategy`, `focus_range_m`, `imsize`, `dwell_s`, `metric`. `fov_m` defaults to the tile's and may not be larger, so a refocus never doses outside its tile.
+- **Dose.** The map's estimate adds one refocus budget for each tile that can overlap a spot (`estimate.refocus_dose_e_per_a2`), so the map's own `dose_budget_e_per_a2` covers its refocuses.
+- **Refusals at reserve.** The Mapper reserves the refocus plan on the Tuner and releases it at once. So a plan the Tuner would refuse (over its budget, a strategy this microscope cannot run, the corrector strategy on hardware before first light) is refused with the map, before anything moves. Refocus is also refused on a profile with no focus (the AFM and YAML profiles) and in a revisit-only plan.
+- **Failures.** A refocus that fails leaves the focus where it was (the Tuner restores it), and the map goes on. A Tuner that cannot be reserved or started fails the map, and a resume tries again.
+- **Abort and dry run.** Aborting the map during a refocus aborts the Tuner job, which restores the focus; a resume redoes that tile, refocus included. A dry run takes no images, so it runs no refocus.
+- **Results.** `results` has `summary.refocus`: how many refocuses ran, finished and failed, and the last one's outcome, defocus and dose.
+
+`tests/jobs/test_mapper_refocus.py` maps the tuner twin, whose specimen height changes across the stage, from a hidden 150 nm focus error. Its 4-tile map refocuses twice and ends within 10 nm of focus.
+
 ## From Python, without an agent
 
 ```python

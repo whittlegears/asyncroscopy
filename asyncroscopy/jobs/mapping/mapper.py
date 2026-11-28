@@ -25,6 +25,9 @@ file is made, and the summary says so.
 
 Live drift tracking (plan ``"drift": {"track": true}``, off by default) corrects each tile with a bounded
 image shift between the stage move and the acquisition (live_drift.py).
+
+Refocus (plan ``"refocus": {"every_tiles": N, "dose_budget_e_per_a2": X}``, off by default) runs a job on the
+Tuner before every N-th tile, so the focus cannot wander across a large map (refocus.py).
 """
 
 from __future__ import annotations
@@ -43,7 +46,7 @@ from asyncroscopy.data.record import current_sample, record_fields
 from asyncroscopy.jobs.job_device import JobDevice, done_count
 from asyncroscopy.routines.grid import EDGE_TOLERANCE_M, inside_box
 
-from . import live_drift, plan as plans
+from . import live_drift, plan as plans, refocus
 from .pipeline import DRY_RUN_SKIPPED, Pipeline
 from .profile import PROFILES, SUMMARY_KEYS_SHOWN, InstrumentProfile, MapContext, MapSettings, Setting
 from .run_file import RunFile, job_trace_events
@@ -83,6 +86,7 @@ class Mapper(JobDevice):
         "the STAGE device's position_sigma_m (a twin's STAGE reports its stage model's), else 50 nm, which suits a typical TEM "
         "goniometer read back by encoders.",
     )
+    tuner_device_address = device_property(dtype=str, default_value="asyncroscopy/tuner/default", doc="Tuner that refocuses during a map whose plan asks for refocus (refocus.py); it must drive the same microscope.")
     max_drift_m_per_s = device_property(dtype=float, default_value=5e-11, doc="Most the sample drifts relative to the stage (m/s); bounds the stitching search and the fitted drift. 0: no drift model.")
 
     def init_device(self) -> None:
@@ -177,6 +181,14 @@ class Mapper(JobDevice):
             shift_commands = [*shift_commands, *profile.image_shift_commands, "get_stage"]
         if shift_commands:
             needs.setdefault(self.microscope_device_address, []).extend(shift_commands)
+        if refocus.settings(plan):
+            try:
+                tuner_drives = refocus.check_with_tuner(self.proxy(self.tuner_device_address, timeout_s=60.0), plan)
+            except (tango.DevFailed, RuntimeError, ValueError) as exc:  # down, busy, or the refocus plan itself refused
+                raise ValueError(f"refocus: the Tuner at {self.tuner_device_address} did not accept the refocus plan ({str(exc).strip().splitlines()[0][:300]})") from None
+            for address, commands in tuner_drives.items():
+                needs.setdefault(address, []).extend(commands)
+            needs.setdefault(self.tuner_device_address, []).extend(refocus.TUNER_COMMANDS)
         for address, commands in needs.items():
             try:
                 offered = {str(n).lower() for n in self.proxy(address, timeout_s=3.0).get_command_list()}
@@ -372,6 +384,15 @@ class Mapper(JobDevice):
         if not self._move(job, tile["x"], tile["y"]):
             return None  # aborted during a long move, and a resume moves again
         reported = [float(v) for v in profile.stage_reported(job)]
+        refocused = None
+        if refocus.due(plan, index):
+            if job.get("dry_run"):
+                refocused = DRY_RUN_SKIPPED  # a refocus needs images, and a dry run takes none
+            else:
+                tuner = self.proxy(self.tuner_device_address, timeout_s=60.0)
+                refocused = refocus.run(tuner, job, index, lambda: self.aborting(job))
+                if refocused is None:
+                    return None  # aborted during the refocus, and a resume redoes the tile
         # A bounded image shift cancels the drift predicted for this tile.
         correction = live_drift.correct(job, profile, tile, self._trace_drift_correction)
         # The profile makes the instrument unsafe only for this tile's acquisitions
@@ -383,6 +404,8 @@ class Mapper(JobDevice):
         spectrum, spectrum_key = acquired_tile.get("spectrum"), acquired_tile.get("spectrum_key")
         job.setdefault("first_tile_s", acquired)
         record = {"index": index, "row": tile["row"], "col": tile["col"], "commanded_xy_m": [tile["x"], tile["y"]], "stage_reported_m": reported, "clock_s": acquired}
+        if refocused is not None:
+            record["refocus"] = refocused
         if job.get("dry_run"):
             # The commands above were recorded and not sent, so there is no image to read or store.
             live_drift.measure(job, tile, None, acquired, None, float(self.max_drift_m_per_s))
@@ -507,6 +530,9 @@ class Mapper(JobDevice):
         tracked = live_drift.summary(job)
         if tracked:
             out["drift_tracking"] = tracked
+        refocused = refocus.summary(job)
+        if refocused:
+            out["refocus"] = refocused
         if job.get("dry_run"):
             out["acquisitions"] = DRY_RUN_SKIPPED  # tells the reader a dry run made no real data
         out.update(self.profile().summary(job))
