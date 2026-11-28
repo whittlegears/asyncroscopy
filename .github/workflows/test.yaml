@@ -35,7 +35,9 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --dev
+        # --locked: install exactly uv.lock, and fail if it no longer matches pyproject.toml. Without a committed
+        # lock every run resolved afresh, which is how mcp 2.x (no mcp.server.fastmcp) reached this branch's tests.
+        run: uv sync --locked --dev
 
       # - name: Lint with ruff
       #   run: uv run ruff check .

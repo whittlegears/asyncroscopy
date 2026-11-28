@@ -250,7 +250,9 @@ def tango_ctx(data_save_dir):
 
     # Keep one in-process context for the whole session. Starting multiple
     # in-process Tango contexts in one interpreter can segfault in PyTango.
-    ctx = MultiDeviceTestContext(devices_info, process=False)
+    # 60 s to start: the first start on a cold Windows runner (imports, JIT) takes longer than pytango's 5 s default,
+    # and when it times out every test after it errors at setup.
+    ctx = MultiDeviceTestContext(devices_info, process=False, timeout=60)
     with ctx:
         data = tango.DeviceProxy(ctx.get_device_access("asyncroscopy/data/default"))
         data.save_path = str(data_save_dir)

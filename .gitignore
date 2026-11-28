@@ -101,7 +101,7 @@ autoscript_documentation/
 #   Similar to Pipfile.lock, it is generally recommended to include uv.lock in version control.
 #   This is especially recommended for binary packages to ensure reproducibility, and is more
 #   commonly ignored for libraries.
-uv.lock
+#uv.lock  (committed: CI installs exactly what was tested, with `uv sync --locked`)
 
 # poetry
 #   Similar to Pipfile.lock, it is generally recommended to include poetry.lock in version control.
@@ -240,7 +240,9 @@ tiled_data/
 outputs/
 output_tango_devices_logs/
 
-.claude/
+# Claude Code: local state stays out; the project settings (the agent commit gate's hook) are shared.
+.claude/*
+!.claude/settings.json
 
 aws-use/
 
