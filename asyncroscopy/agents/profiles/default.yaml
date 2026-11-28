@@ -53,7 +53,7 @@ tools:
   # traces are calls that always come as a pair or are always
   # made first. run_job is reserve+start, wait_for_job also waits on analysis jobs and returns results,
   # and the skills are put in the prompt. find_tools and call_tool reach every other tool of the endpoint.
-  generic: [find_tools, call_tool, run_job, wait_for_job, list_devices, list_data, view_data,
+  generic: [find_tools, call_tool, run_job, wait_for_job, list_devices, list_data, view_data, reference,
             collect_map_run, assemble_map, score_map, map_info, get_region, list_pois, add_poi, list_scorers,
             annotate, list_annotations, edit_annotation, to_stage, to_pixel, place_image, find_features,
             # Workflow tools from the analysis server

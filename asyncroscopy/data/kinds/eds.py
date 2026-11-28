@@ -8,12 +8,12 @@ them. ``spectrum`` and ``spectrum_image`` are re-registered with this knowledge,
 from __future__ import annotations
 
 import math
-from functools import lru_cache
 from typing import Any
 
 import numpy as np
 from matplotlib.figure import Figure
 
+from asyncroscopy.data.reference import lines_by_element as _lines_by_element, xray_lines as _xray_lines
 from asyncroscopy.data.views import (
     Axis,
     Dataset,
@@ -48,22 +48,6 @@ def eds_fwhm_ev(energy_ev: Any) -> np.ndarray:
     return np.sqrt(np.maximum(EDS_FWHM_MN_KA_EV**2 + 2.5 * (np.asarray(energy_ev, dtype=np.float64) - MN_KA_EV), 30.0**2))
 
 
-@lru_cache(maxsize=1)
-def _xray_lines() -> tuple[tuple[float, str, float], ...]:
-    """(energy eV, "Fe K-L3", weight) for the X-ray lines in pyTEMlib's tables, down to 1% of their family's
-    strongest: a Pt particle's L3-M1 and L2-N4 peaks (weights 0.06 and 0.08) were left unnamed at 10%."""
-    try:
-        from pyTEMlib import xrpa_x_sections
-    except ImportError:
-        return ()
-    out = []
-    for entry in xrpa_x_sections.x_sections.values():
-        for line, info in (entry.get("lines") or {}).items():
-            if float(info.get("weight", 0)) >= 0.01 and 100.0 <= float(info["position"]) <= 40000.0:
-                out.append((float(info["position"]), f"{entry['name']} {line}", float(info["weight"])))
-    return tuple(sorted(out))
-
-
 def xray_candidates(energy_ev: float, tolerance_ev: float, peaks_ev: list[float] | None = None, energy_max_ev: float = math.inf) -> str:
     """The lines that could make a peak, nearest first; "unidentified" when lines are near but none could.
 
@@ -76,15 +60,6 @@ def xray_candidates(energy_ev: float, tolerance_ev: float, peaks_ev: list[float]
     if near and not likely:
         return "unidentified: no element whose main lines are present has a line here"
     return ", ".join(likely[:3])
-
-
-@lru_cache(maxsize=1)
-def _lines_by_element() -> dict[str, list[tuple[float, str, float]]]:
-    out: dict[str, list[tuple[float, str, float]]] = {}
-    for energy, name, weight in _xray_lines():
-        element, line = name.split(" ", 1)
-        out.setdefault(element, []).append((energy, line, weight))
-    return out
 
 
 def _unlikely_line(name: str, weight: float, peaks_ev: list[float], energy_max_ev: float) -> str:
