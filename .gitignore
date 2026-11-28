@@ -241,7 +241,9 @@ tiled_data/
 outputs/
 output_tango_devices_logs/
 
-.claude/
+# Claude Code: local state stays out; the project settings (the agent commit gate's hook) are shared.
+.claude/*
+!.claude/settings.json
 
 aws-use/
 

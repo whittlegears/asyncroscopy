@@ -10,6 +10,7 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+import psutil
 
 from asyncroscopy.jobs.mapping.run_file import RunFile, job_trace_events
 from asyncroscopy.routines.grid import compact_grid, tile_at
@@ -51,7 +52,8 @@ def test_the_run_file_keeps_every_tile_written_before_a_crash(tmp_path):
     final = tmp_path / "run.h5"
     path = tmp_path / "run.h5.partial"
     writer = f"""
-import sys, time, numpy as np
+import os, sys, time, numpy as np
+print(os.getpid(), flush=True)  # the interpreter that holds the file, which on Windows is not the launcher Popen started
 sys.path.insert(0, {str(Path.cwd())!r})
 from asyncroscopy.jobs.mapping.run_file import RunFile
 from pathlib import Path
@@ -64,6 +66,7 @@ for k in range(100000):
     print(k, flush=True)
 """
     process = subprocess.Popen([sys.executable, "-c", writer], stdout=subprocess.PIPE, text=True)
+    writer_process = psutil.Process(int(process.stdout.readline()))
     written = -1
     deadline = time.time() + 60
     while written < 20 and time.time() < deadline:
@@ -75,6 +78,9 @@ for k in range(100000):
     else:
         process.kill()
     process.wait()
+    # taskkill returns once the kill is requested, and the launcher can exit before the interpreter under it. Until that
+    # interpreter is gone it still holds the HDF5 file lock (Win32 error 33 on open).
+    writer_process.wait(timeout=30)
     with h5py.File(path, "r") as h5:
         done = np.flatnonzero(h5["written"][()])
         assert len(done) >= written + 1
