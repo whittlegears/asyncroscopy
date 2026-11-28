@@ -56,6 +56,16 @@ def test_resolution_of_a_twin_image(analysis_proxy, twin_at_origin):
     assert result["resolved_spacings"] == {"coarse": False}
 
 
+def test_image_scores_of_a_twin_image(analysis_proxy, twin_at_origin):
+    key = _acquire(twin_at_origin)
+
+    result = json.loads(analysis_proxy.image_scores(key))
+
+    assert result["key"] == key
+    assert set(result) == {"key", "edge_sharpness", "contrast", "entropy"}
+    assert result["edge_sharpness"] > 0
+
+
 def test_correction_scores_a_standard_tableau_and_refuses_a_fast_one(analysis_proxy, corrector_proxy):
     score = json.loads(analysis_proxy.correction(corrector_proxy.acquire_tableau("Standard 18")))
 
@@ -88,7 +98,7 @@ def test_agent_tools_include_the_scores_but_not_the_twin_answers(tango_ctx, monk
 
     tools = server._find_tools()
 
-    assert {"drift", "resolution", "correction", "get_targets"} <= set(tools["ANALYSIS"])
+    assert {"drift", "resolution", "image_scores", "correction", "get_targets"} <= set(tools["ANALYSIS"])
     assert "get_ground_truth" not in tools["DigitalTwin"]
     assert "acquire_scanned_image" in tools["DigitalTwin"]
     assert "get_correction_limits" in tools["DigitalTwinCorrector"]

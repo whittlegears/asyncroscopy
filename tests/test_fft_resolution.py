@@ -1,14 +1,8 @@
-import copy
-from types import SimpleNamespace
-
 import numpy as np
 import pytest
 
 from asyncroscopy.analysis.resolution import fft_resolution, nyquist_fraction
-from asyncroscopy.instruments.electron_microscope.hardware.corrector_digital_twin import DEFAULT_ABERRATIONS
-from asyncroscopy.instruments.electron_microscope.polycrystalline_gold_digital_twin import (
-    PolycrystallineGoldDigitalTwin as Gold,
-)
+from tests.gold_twin import gold_twin
 
 PIXEL = 0.5e-10  # 0.5 Angstrom
 SIZE = 256
@@ -79,31 +73,41 @@ def test_bad_input_is_rejected():
 def _render_gold(c1_m: float) -> tuple[np.ndarray, float]:
     """A 256 px gold-twin image over 4 nm at defocus c1_m, without starting Tango."""
     fov_m, imsize = 4e-9, 256
-    sample = SimpleNamespace(
-        volume_size_xy_nm=6.0, volume_thickness_nm=2.0, grain_size_angstrom=40.0, empty_grain_fraction=0.0,
-        lattice_constant_angstrom=4.08, zone_axis_max_index=1, zone_axis_max_deviation_deg=0.0,
-        acceleration_voltage_ev=200_000.0, convergence_angle_mrad=30.0, _fov=fov_m, _stage_position=np.zeros(5),
-        beam_current_pa=100.0, blur_noise_level=0.0, sample_seed=1,
-    )
-    aberrations = copy.deepcopy(DEFAULT_ABERRATIONS)
-    aberrations["C1"] = [c1_m]
-    sample._sync_stage_from_proxy = lambda: None
-    sample._corrector_coefficients = lambda: aberrations
-    sample._noise_seed = lambda seed: seed
-    sample._raw_sample_potential = lambda n: Gold._raw_sample_potential(sample, n)
-    Gold._generate_sample(sample, seed=41)
-    return Gold._render_stem_image(sample, imsize, 4e-6), fov_m / imsize
+    twin = gold_twin(fov_m, volume_size_xy_nm=6.0, volume_thickness_nm=2.0, grain_size_angstrom=40.0,
+                     empty_grain_fraction=0.0, zone_axis_max_index=1, zone_axis_max_deviation_deg=0.0, blur_noise_level=0.0)
+    twin.aberrations["C1"] = [c1_m]
+    return twin._render_stem_image(imsize, 4e-6), fov_m / imsize
 
 
-def test_defocus_makes_the_gold_twin_resolution_worse():
-    """Physics check: 20 nm of defocus must coarsen the finest detail shown (by about 15% here).
+def _lattice_band_power(image: np.ndarray, pixel_m: float) -> float:
+    """Fraction of the image's power at 1.3-1.6 A, the band holding Au(220) at 1.44 A."""
+    power = np.abs(np.fft.fft2(image - image.mean())) ** 2
+    k = np.hypot(*np.meshgrid(np.fft.fftfreq(image.shape[0]), np.fft.fftfreq(image.shape[1]), indexing="ij")) / (pixel_m * 1e10)
+    return float(power[(k > 1 / 1.6) & (k < 1 / 1.3)].sum() / power[k > 0.05].sum())
 
-    The effect is small: fft_resolution finds the finest frequency above the noise,
-    and defocus mostly lowers contrast without moving that cutoff. With the corrector
-    twin at pyTEMlib's target probe, 0.50 A becomes 0.57 A, and 50 nm reads finer
-    than 20 nm. The 50% seen before 2026-11-28 came from wrongly converted defaults.
+
+def test_defocus_takes_the_fine_lattice_out_of_the_gold_twin_image():
+    """Physics check: 20 nm of defocus must remove most of the Au(220) lattice signal.
+
+    fft_resolution barely moves here (0.45 A to 0.49 A). It reports the finest spot
+    above the noise, and at this dose a few faint spots survive even a probe 8 A wide.
+    The power in the lattice band does fall: from about 0.24 to 0.09 of the total.
     """
     focused, pixel = _render_gold(0.0)
     defocused, _ = _render_gold(20e-9)
 
-    assert fft_resolution(defocused, pixel).resolution_angstrom > 1.1 * fft_resolution(focused, pixel).resolution_angstrom
+    assert _lattice_band_power(defocused, pixel) < 0.5 * _lattice_band_power(focused, pixel)
+
+
+def test_edge_sharpness_falls_with_defocus_on_the_gold_twin():
+    """edge_sharpness, the climbs' default score, falls with defocus until only shot noise is left.
+
+    In focus it is about 0.44; by 20 nm it is at the noise floor (about 0.07), where
+    20 and 50 nm differ only by noise.
+    """
+    from asyncroscopy.analysis.sharpness import edge_sharpness
+
+    focus, slight, far, farther = [edge_sharpness(_render_gold(c1)[0]) for c1 in (0.0, 5e-9, 20e-9, 50e-9)]
+
+    assert focus > slight > far
+    assert max(far, farther) < 0.3 * focus

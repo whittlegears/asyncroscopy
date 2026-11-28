@@ -26,6 +26,7 @@ from tango.server import Device, command, device_property
 from asyncroscopy.analysis.correction import correction_score
 from asyncroscopy.analysis.drift import DEFAULT_MAX_DRIFT_PER_FRAME_PX, measure_drift
 from asyncroscopy.analysis.resolution import fft_resolution
+from asyncroscopy.analysis.sharpness import image_scores as pixel_scores
 
 # Names the data writer stores with every scanned image (see data_writer.scan_attrs).
 PIXEL_SIZE = "pixel_size_m"
@@ -173,6 +174,12 @@ class ANALYSIS(Device):
             target_m=_target(self.target_resolution_m),
         )
         return json.dumps({"key": key, **result.as_dict()})
+
+    @command(dtype_in=str, dtype_out=str)
+    def image_scores(self, key: str) -> str:
+        """Focus scores of one image: edge_sharpness, contrast and entropy (higher edge_sharpness = sharper)."""
+        image, _attrs = self._read(key)
+        return json.dumps({"key": key, **pixel_scores(image)})
 
     @command(dtype_in=str, dtype_out=str)
     def correction(self, tableau_json: str) -> str:

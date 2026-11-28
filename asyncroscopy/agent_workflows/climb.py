@@ -7,12 +7,14 @@ aberration proposal can be held inside a hard limit (``max_offset_m``), as the
 stage-Z proposal already was.
 
 Scores:
+- ``edge_sharpness`` (the default), ``contrast`` and ``entropy`` are computed
+  from the pixels (asyncroscopy/analysis/sharpness.py). A graph built with
+  ``read_image`` (data key -> 2D array) computes them itself; otherwise it asks
+  the ANALYSIS device's ``image_scores`` command, which takes only a data key.
 - ``fft_sharpness`` comes from the ANALYSIS device's ``resolution`` command
   (finest spacing whose FFT spots stand above the noise, as a fraction of the
-  Nyquist limit). It needs only a data key, so it works over MCP.
-- ``contrast``, ``edge_sharpness`` and ``entropy`` need the pixels. A graph gets
-  them only when it is built with ``read_image`` (a function from data key to a
-  2D array, for example a Tiled reader), since MCP passes keys, not images.
+  Nyquist limit). It measures resolution, not focus: on the gold twin it stops
+  changing past 5 nm of defocus, so it is no longer the default.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from typing import Any, Callable, Optional
 
 import numpy as np
 
+from asyncroscopy.analysis.sharpness import contrast, edge_sharpness, entropy  # noqa: F401 (re-exported)
+
 from .tools import ToolBox, ToolCallError
 
 PIXEL_METRICS = ("contrast", "edge_sharpness", "entropy")
@@ -31,32 +35,6 @@ METRICS = ("fft_sharpness",) + PIXEL_METRICS
 
 
 # --- image scores (notebooks 12 and 14) -------------------------------------------------
-
-def contrast(image) -> float:
-    image = np.asarray(image, dtype=np.float64)
-    low, high = np.percentile(image, [1, 99])
-    clipped = np.clip(image, low, high)
-    return float(np.std(clipped) / (abs(np.mean(clipped)) + 1e-12))
-
-
-def edge_sharpness(image) -> float:
-    image = np.asarray(image, dtype=np.float64)
-    low, high = np.percentile(image, [1, 99])
-    clipped = np.clip(image, low, high)
-    normalized = clipped / (abs(np.mean(clipped)) + 1e-12)
-    gradient_y, gradient_x = np.gradient(normalized)
-    return float(np.sqrt(np.mean(gradient_x * gradient_x + gradient_y * gradient_y)))
-
-
-def entropy(image, bins: int = 256) -> float:
-    image = np.asarray(image, dtype=np.float64)
-    low, high = np.percentile(image, [1, 99])
-    if high <= low:
-        return 0.0
-    histogram, _ = np.histogram(np.clip(image, low, high), bins=bins, range=(low, high))
-    probabilities = histogram[histogram > 0] / histogram.sum()
-    return float(-np.sum(probabilities * np.log2(probabilities)) / np.log2(bins))
-
 
 def fft_sharpness(resolution_result: dict) -> float:
     """Fraction of the Nyquist limit an image resolves (0 to 1), from ANALYSIS.resolution's JSON."""
@@ -68,18 +46,17 @@ def fft_sharpness(resolution_result: dict) -> float:
 PIXEL_SCORES = {"contrast": contrast, "edge_sharpness": edge_sharpness, "entropy": entropy}
 
 
+DEFAULT_METRIC = "edge_sharpness"  # falls at every step of a 0-100 nm defocus sweep on the gold twin
+
+
 def choose_metric(requested: Optional[str], read_image) -> str:
-    """The request's metric; by default contrast (as the notebooks) when pixels can be read, else fft_sharpness."""
-    if requested:
-        return str(requested)
-    return "contrast" if read_image is not None else "fft_sharpness"
+    """The request's metric, or edge_sharpness."""
+    return str(requested) if requested else DEFAULT_METRIC
 
 
 def metric_problems(metric: str, read_image) -> list[str]:
     if metric not in METRICS:
         return [f"metric must be one of {list(METRICS)}"]
-    if metric in PIXEL_METRICS and read_image is None:
-        return [f"metric {metric!r} needs the pixels: build the graph with read_image, or use fft_sharpness"]
     return []
 
 
@@ -92,6 +69,11 @@ def make_scorer(box: ToolBox, metric: str, read_image: Optional[Callable[[str], 
             if isinstance(result, str):
                 result = json.loads(result)
             value = fft_sharpness(result)
+        elif read_image is None:  # no pixels here: the ANALYSIS device reads the key
+            result = await box.call("image_scores", key=key)
+            if isinstance(result, str):
+                result = json.loads(result)
+            value = float(result[metric])
         else:
             try:
                 image = read_image(key)

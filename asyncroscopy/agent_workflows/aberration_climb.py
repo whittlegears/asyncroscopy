@@ -26,12 +26,14 @@ Graph::
 
 An offset is the sum of the corrections sent with ``correct_aberration``
 (``"<name> <x> [y]"``, metres), as in the notebook. The score is
-``fft_sharpness`` from the ANALYSIS device's ``resolution`` command, or one of the
-notebook's pixel scores (``contrast``, ``entropy``) when the graph is built with
-``read_image``.
+``edge_sharpness`` by default (see climb.py), from the ANALYSIS device's
+``image_scores`` command or from ``read_image`` when the graph is built with one.
+``fft_sharpness`` (ANALYSIS ``resolution``) is still offered but measures
+resolution, not focus.
 
 Tools (any instrument prefix): ``correct_aberration``, ``acquire_scanned_image``,
-``resolution`` for ``fft_sharpness``, and optionally ``get_correction_limits``.
+``image_scores`` (or ``resolution`` for ``fft_sharpness``), and optionally
+``get_correction_limits``.
 """
 
 from __future__ import annotations
@@ -59,7 +61,7 @@ class AberrationRequest(TypedDict, total=False):
     max_offset_m: float  # hard limit on the total correction from the starting value
     max_iterations: int
     min_step_m: float  # stop when the trust radius falls below this; default step_m / 16
-    metric: str  # fft_sharpness, contrast or entropy
+    metric: str  # edge_sharpness (default), contrast, entropy or fft_sharpness
     detectors: list
 
 
@@ -317,10 +319,10 @@ def build_graph(tools, checkpointer=None, prefer: tuple[str, ...] = (), read_ima
 REQUIRED_TOOLS = ("correct_aberration", "acquire_scanned_image")
 
 
-def missing_tools(tools, prefer: tuple[str, ...] = (), metric: str = "fft_sharpness") -> list[str]:
-    """Tools the graph needs and cannot find. ``resolution`` (ANALYSIS) is needed for fft_sharpness."""
+def missing_tools(tools, prefer: tuple[str, ...] = (), metric: str = maths.DEFAULT_METRIC) -> list[str]:
+    """Tools the graph needs and cannot find: ANALYSIS ``resolution`` for fft_sharpness, else ``image_scores``."""
     box = tools if isinstance(tools, ToolBox) else ToolBox(tools, prefer=prefer)
-    needed = REQUIRED_TOOLS + (("resolution",) if metric == "fft_sharpness" else ())
+    needed = REQUIRED_TOOLS + (("resolution",) if metric == "fft_sharpness" else ("image_scores",))
     return [name for name in needed if not box.has(name)]
 
 
@@ -341,7 +343,7 @@ WORKFLOW = {
             "max_offset_m": f"hard limit on the total correction, m (default {DEFAULT_MAX_OFFSET_STEPS} x step_m)",
             "max_iterations": f"model-guided steps after the first probes (default {DEFAULT_MAX_ITERATIONS}, at most {MAX_ITERATIONS_LIMIT})",
             "min_step_m": "stop when the trust radius falls below this (default step_m / 16)",
-            "metric": "fft_sharpness (ANALYSIS.resolution), or contrast / entropy when the graph can read pixels",
+            "metric": "edge_sharpness (default), contrast or entropy (ANALYSIS.image_scores), or fft_sharpness (ANALYSIS.resolution; tracks resolution, not focus)",
             "detectors": 'detectors for acquire_scanned_image (default ["HAADF"])',
         },
     },

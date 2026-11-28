@@ -141,13 +141,14 @@ def test_pixel_score_with_read_image(server, stage):
     step, pauses, _, _ = _run(server, stage, lambda pause: True, {"max_iterations": 10}, read_image=read_image)
 
     report = step["state"]["report"]
-    assert pauses[0]["plan"]["metric"] == "contrast" == report["metric"]
+    assert pauses[0]["plan"]["metric"] == "edge_sharpness" == report["metric"]
     assert report["status"] == "done"
     assert report["final_z_m"] == pytest.approx(Z_BEST, abs=0.05e-6)
 
 
-def test_pixel_metric_without_read_image_is_refused():
-    plan = stage_z_focus.plan_request({"metric": "edge_sharpness"}, [0.0] * 5)
-    assert "needs the pixels" in plan["problems"][0]
-    assert stage_z_focus.missing_tools({"X_get_stage": None}) == ["move_stage", "acquire_scanned_image", "resolution"]
+def test_pixel_metric_without_read_image_is_scored_by_analysis():
+    plan = stage_z_focus.plan_request({"metric": "contrast"}, [0.0] * 5)
+    assert plan["problems"] == [] and plan["metric"] == "contrast"
+    assert stage_z_focus.missing_tools({"X_get_stage": None}) == ["move_stage", "acquire_scanned_image", "image_scores"]
+    assert stage_z_focus.missing_tools({"X_get_stage": None}, metric="fft_sharpness")[-1] == "resolution"
     assert set(stage_z_focus.WORKFLOW["inputs"]["request"]) == set(stage_z_focus.StageZRequest.__annotations__)

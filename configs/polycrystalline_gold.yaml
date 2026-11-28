@@ -8,7 +8,8 @@ instrument:
     sample_seed: 20260811
     volume_size_xy_nm: 200
     volume_thickness_nm: 10
-    grain_size_angstrom: 10
+    grain_size_angstrom: 50  # mean grain diameter
+    columnar_grains: true  # grains run through the thickness, as in an evaporated film
     empty_grain_fraction: 0.15
     lattice_constant_angstrom: 4.08
     zone_axis_max_index: 2
@@ -16,7 +17,12 @@ instrument:
     acceleration_voltage_ev: 200000
     convergence_angle_mrad: 30
     beam_current_pa: 100
-    blur_noise_level: 0.5
+    haadf_collection_fraction: 0.1  # about 62 e-/px at 1 us dwell
+    blur_noise_level: 0.05
+    blur_noise_frequency: 0.02  # cycles/px: background features about 50 px across
+    source_size_angstrom: 0.5  # FWHM: finite spatial coherence
+    energy_spread_ev: 0.3  # FWHM: with Cc, spreads the focus (finite temporal coherence)
+    chromatic_aberration_mm: 1.6
 
 devices:
   camera:

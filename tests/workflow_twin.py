@@ -2,8 +2,8 @@
 
 The digital twin's renderer does not respond to stage z or to the corrector, so
 the image and its score are fakes: ``acquire_scanned_image`` notes the real device
-state (read through Tango) under a new key, and ``resolution`` turns that state
-into a synthetic sharpness peak. Everything else (``get_stage``, ``move_stage``,
+state (read through Tango) under a new key, and ``resolution`` and ``image_scores``
+turn that state into a synthetic sharpness peak. Everything else (``get_stage``, ``move_stage``,
 ``correct_aberration``, ``get_correction_limits``) is the real command reached
 through the real MCP tool wrappers, with their real argument names.
 """
@@ -45,7 +45,7 @@ def client_tools(client: Client, names, log: list):
 
 
 class SyntheticImages:
-    """acquire_scanned_image and ANALYSIS.resolution over a Gaussian sharpness peak of the device state."""
+    """acquire_scanned_image, ANALYSIS.resolution and ANALYSIS.image_scores over a Gaussian sharpness peak of the device state."""
 
     def __init__(self, distance, fail_on=None, nyquist=2.0):
         self.distance, self.fail_on, self.nyquist = distance, fail_on, nyquist
@@ -64,7 +64,15 @@ class SyntheticImages:
             return json.dumps({"key": key, "nyquist_angstrom": self.nyquist,
                                "resolution_angstrom": self.nyquist / sharpness if sharpness > 1e-12 else None})
 
-        return {"DigitalTwin_acquire_scanned_image": DigitalTwin_acquire_scanned_image, "ANALYSIS_resolution": ANALYSIS_resolution}
+        async def ANALYSIS_image_scores(key):
+            sharpness = self.keys[key]
+            return json.dumps({"key": key, "edge_sharpness": sharpness, "contrast": sharpness, "entropy": sharpness})
+
+        return {
+            "DigitalTwin_acquire_scanned_image": DigitalTwin_acquire_scanned_image,
+            "ANALYSIS_resolution": ANALYSIS_resolution,
+            "ANALYSIS_image_scores": ANALYSIS_image_scores,
+        }
 
 
 async def run_workflow(name, build, inputs, answer):

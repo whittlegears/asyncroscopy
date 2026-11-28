@@ -26,12 +26,13 @@ Graph::
 MCP reaches Tango commands only, not the ``stage.z`` attribute the notebook sets,
 so every move is ``move_stage`` with the full [x, y, z, alpha, beta] vector from
 ``get_stage``, with only z changed. Each image comes from
-``acquire_scanned_image`` as a data key; the score is ``fft_sharpness`` from the
-ANALYSIS device's ``resolution`` command, or one of the notebook's pixel scores
-(``contrast``, ``edge_sharpness``) when the graph is built with ``read_image``.
+``acquire_scanned_image`` as a data key; the score is ``edge_sharpness`` by
+default (see climb.py), from the ANALYSIS device's ``image_scores`` command or from
+``read_image`` when the graph is built with one. ``fft_sharpness`` (ANALYSIS
+``resolution``) is still offered but measures resolution, not focus.
 
 Tools (any instrument prefix): ``get_stage``, ``move_stage``,
-``acquire_scanned_image``, and ``resolution`` for ``fft_sharpness``.
+``acquire_scanned_image``, and ``image_scores`` (or ``resolution`` for ``fft_sharpness``).
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ class StageZRequest(TypedDict, total=False):
     max_offset_m: float  # hard limit: never further than this from the starting z
     max_iterations: int
     min_step_m: float  # stop when the trust radius falls below this; default step_m / 16
-    metric: str  # fft_sharpness, contrast or edge_sharpness
+    metric: str  # edge_sharpness (default), contrast, entropy or fft_sharpness
     detectors: list
 
 
@@ -256,10 +257,10 @@ def build_graph(tools, checkpointer=None, prefer: tuple[str, ...] = (), read_ima
 REQUIRED_TOOLS = ("get_stage", "move_stage", "acquire_scanned_image")
 
 
-def missing_tools(tools, prefer: tuple[str, ...] = (), metric: str = "fft_sharpness") -> list[str]:
-    """Tools the graph needs and cannot find. ``resolution`` (ANALYSIS) is needed for fft_sharpness."""
+def missing_tools(tools, prefer: tuple[str, ...] = (), metric: str = maths.DEFAULT_METRIC) -> list[str]:
+    """Tools the graph needs and cannot find: ANALYSIS ``resolution`` for fft_sharpness, else ``image_scores``."""
     box = tools if isinstance(tools, ToolBox) else ToolBox(tools, prefer=prefer)
-    needed = REQUIRED_TOOLS + (("resolution",) if metric == "fft_sharpness" else ())
+    needed = REQUIRED_TOOLS + (("resolution",) if metric == "fft_sharpness" else ("image_scores",))
     return [name for name in needed if not box.has(name)]
 
 
@@ -279,7 +280,7 @@ WORKFLOW = {
             "max_offset_m": f"hard limit from the starting z, m (default {DEFAULT_MAX_OFFSET_M})",
             "max_iterations": f"model-guided steps after the 3 first images (default {DEFAULT_MAX_ITERATIONS}, at most {MAX_ITERATIONS_LIMIT})",
             "min_step_m": "stop when the trust radius falls below this (default step_m / 16)",
-            "metric": "fft_sharpness (ANALYSIS.resolution), or contrast / edge_sharpness when the graph can read pixels",
+            "metric": "edge_sharpness (default), contrast or entropy (ANALYSIS.image_scores), or fft_sharpness (ANALYSIS.resolution; tracks resolution, not focus)",
             "detectors": 'detectors for acquire_scanned_image (default ["HAADF"])',
         },
     },

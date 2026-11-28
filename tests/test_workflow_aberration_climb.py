@@ -179,8 +179,11 @@ def test_bad_requests_are_refused_before_any_correction(tango_ctx, monkeypatch, 
 
 def test_plan_and_tool_checks():
     plan = aberration_climb.plan_request({"name": "A1", "metric": "entropy"})
-    assert "needs the pixels" in plan["problems"][0]
+    assert plan["problems"] == []  # scored by ANALYSIS.image_scores when the graph cannot read pixels
+    assert aberration_climb.plan_request({"name": "A1"})["metric"] == "edge_sharpness"
+    assert aberration_climb.plan_request({"name": "A1", "metric": "sharpest"})["problems"]
     assert plan["max_measurements"] == 1 + 8 + aberration_climb.DEFAULT_MAX_ITERATIONS
     assert aberration_climb.correction_text("A1", [2e-9, -1e-9]) == "A1 2e-09 -1e-09"
-    assert aberration_climb.missing_tools({"X_correct_aberration": None}) == ["acquire_scanned_image", "resolution"]
+    assert aberration_climb.missing_tools({"X_correct_aberration": None}) == ["acquire_scanned_image", "image_scores"]
+    assert aberration_climb.missing_tools({"X_correct_aberration": None}, metric="fft_sharpness")[-1] == "resolution"
     assert set(aberration_climb.WORKFLOW["inputs"]["request"]) == set(aberration_climb.AberrationRequest.__annotations__)
