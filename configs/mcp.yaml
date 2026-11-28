@@ -34,7 +34,7 @@ mcp:
   # configs/mcp_dt.yaml and docs/MCP/mcp_server.md). Off here until it has been
   # tried on the microscope; uncomment both lines to turn it on, and run an
   # operator endpoint (role: operator) with the same approvals_db.
-  # needs_approval: {"*": [move_stage, acquire_map_grid, correct_aberration, set_column_valves, unblank_beam]}
+  # needs_approval: {"*": [move_stage, acquire_map_grid, calibrate_map_moves, correct_aberration, set_column_valves, unblank_beam]}
   # approvals_db: outputs/approvals.sqlite
   # Settings that are Tango attributes (scan and camera settings), offered through
   # read_attribute / write_attribute by Tango class. Uncomment to let agents and

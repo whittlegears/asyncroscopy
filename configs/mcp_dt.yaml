@@ -43,6 +43,7 @@ mcp:
     "*":
       - move_stage
       - acquire_map_grid
+      - calibrate_map_moves  # its stage test moves; beam shift (set_image_shift) is not held
       - correct_aberration
       - set_column_valves
       - unblank_beam

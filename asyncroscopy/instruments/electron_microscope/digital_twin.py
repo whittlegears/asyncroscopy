@@ -76,6 +76,31 @@ class DigitalTwin(ElectronMicroscope):
         default_value=0.0,
         doc="Gaussian move noise standard deviation in meters (applied to x,y,z).",
     )
+    stage_reports_commanded = device_property(
+        dtype=bool,
+        default_value=False,
+        doc=(
+            "False (default): get_stage reads back where the stage really is, move noise "
+            "included. True: it reads back the commanded position, as a real stage's "
+            "encoders do when the sample sits somewhere else (backlash, settling), so "
+            "the move error is hidden from the caller."
+        ),
+    )
+    image_shift_max_m = device_property(
+        dtype=float,
+        default_value=0.0,
+        doc="Largest |image shift| (beam shift) accepted, in metres; 0 means no limit.",
+    )
+    image_shift_rotation_deg = device_property(
+        dtype=float,
+        default_value=0.0,
+        doc="Angle between the image-shift axes and the stage axes, in degrees.",
+    )
+    image_shift_noise_std = device_property(
+        dtype=float,
+        default_value=0.0,
+        doc="Gaussian error of each image-shift setting in metres (much smaller than a stage move's).",
+    )
     acquisition_save_directory = device_property(
         dtype=str,
         default_value=DEFAULT_ACQUISITION_DIR,
@@ -123,7 +148,10 @@ class DigitalTwin(ElectronMicroscope):
         self._defocus = 0.0
         self._imsize = 512
         self._fov = 200e-10  # meters
-        self._stage_position = np.zeros(5, dtype=np.float64)  # x, y, z, alpha, beta
+        self._stage_position = np.zeros(5, dtype=np.float64)  # x, y, z, alpha, beta (where it really is)
+        self._stage_commanded = np.zeros(5, dtype=np.float64)
+        self._beam_shift_m = np.zeros(2, dtype=np.float64)  # set value, as read back
+        self._beam_shift_true_m = np.zeros(2, dtype=np.float64)  # with its error
 
         self._sample_atoms_base = Atoms()
         self._sample_atoms_view = Atoms()
@@ -184,14 +212,40 @@ class DigitalTwin(ElectronMicroscope):
         except tango.DevFailed:
             self.error_stream("Failed to read stage proxy position; using internal stage state.")
 
+    def _view_position(self) -> np.ndarray:
+        """Where the beam looks: the stage position moved by the image (beam) shift."""
+        view = np.array(self._stage_position, dtype=np.float64)
+        if np.any(self._beam_shift_true_m):
+            angle = np.radians(float(self.image_shift_rotation_deg))
+            rotation = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+            view[:2] += rotation @ self._beam_shift_true_m
+        return view
+
+    def _set_image_shift(self, shift) -> None:
+        """Set the image (beam) shift [x, y] in metres; refuses a shift beyond image_shift_max_m."""
+        value = np.asarray(shift, dtype=np.float64).reshape(-1)
+        if value.shape != (2,) or not np.all(np.isfinite(value)):
+            raise ValueError("Image shift must be [x, y] in metres")
+        limit = float(self.image_shift_max_m)
+        if limit > 0 and float(np.hypot(*value)) > limit * (1 + 1e-9):
+            raise ValueError(f"Image shift {value.tolist()} m is beyond the {limit:.3g} m limit")
+        error = np.random.normal(0.0, float(self.image_shift_noise_std), size=2) if self.image_shift_noise_std > 0 else 0.0
+        self._beam_shift_m = value
+        self._beam_shift_true_m = value + error
+        self._update_view_cache(force=False)
+
+    def _get_image_shift(self):
+        return self._beam_shift_m
+
     def _update_view_cache(self, force: bool = False) -> None:
         """Update the viewed sample positions by applying current stage rotations and translations."""
-        pose_key = tuple(np.round(self._stage_position, 12))
+        view = self._view_position()
+        pose_key = tuple(np.round(view, 12))
         if not force and pose_key == self._cached_pose_key:
             return
 
-        alpha_deg, beta_deg = self._stage_position[3], self._stage_position[4]
-        stage_xyz_ang = self._stage_position[:3] * 1e10
+        alpha_deg, beta_deg = view[3], view[4]
+        stage_xyz_ang = view[:3] * 1e10
 
         self._sample_atoms_view = self._sample_atoms_base.copy()
         if len(self._sample_atoms_view) > 0:
@@ -473,6 +527,8 @@ class DigitalTwin(ElectronMicroscope):
         stage_xyz_ang = self._stage_position[:3] * 1e10
         return {
             "stage_position": [float(v) for v in self._stage_position],
+            "image_shift_m": [float(v) for v in self._beam_shift_m],
+            "view_position": [float(v) for v in self._view_position()],  # ground truth: where the beam really looked
             "beam_position": [float(self._beam_pos_x), float(self._beam_pos_y)],
             "fov_m": float(self._fov),
             "fov_angstrom": float(fov_ang),
@@ -535,7 +591,7 @@ class DigitalTwin(ElectronMicroscope):
 
         scan_time = dwell_time * size * size
         counts = scan_time * (beam_current * 1e-12) / (1.602e-19)
-        pose_seed = int(abs(hash((tuple(np.round(self._stage_position, 10)), round(self._fov, 14), size))) % (2**32))
+        pose_seed = int(abs(hash((tuple(np.round(self._view_position(), 10)), round(self._fov, 14), size))) % (2**32))
         rng = np.random.default_rng(self._noise_seed(pose_seed + int(self.sample_seed)))
         noisy_image = self._poisson_noise(image, counts=counts, rng=rng)
         noisy_image += self._lowfreq_noise(noisy_image, noise_level=0.1, freq_scale=0.1, rng=rng) * blur_noise_level
@@ -671,6 +727,8 @@ class DigitalTwin(ElectronMicroscope):
     def _get_stage(self):
         """Return the current 5-axis stage position."""
         self._sync_stage_from_proxy()
+        if self.stage_reports_commanded:
+            return self._stage_commanded
         return self._stage_position
 
     def _move_stage(self, position):
@@ -678,6 +736,7 @@ class DigitalTwin(ElectronMicroscope):
         if len(position) != 5:
             raise ValueError("Stage position must have 5 values: [x, y, z, alpha, beta]")
         target = np.array(position, dtype=np.float64)
+        self._stage_commanded = target.copy()
 
         std = float(self.stage_move_noise_std)
         if std > 0:
