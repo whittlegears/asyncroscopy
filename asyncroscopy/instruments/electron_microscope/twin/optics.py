@@ -16,19 +16,44 @@ import pyTEMlib.probe_tools as pt
 # pyTEMlib's one Spectra300 target-aberration table is for 200 kV; the twins use it at every voltage.
 TARGET_ABERRATIONS_V = 200000
 
-# Maps CEOS corrector names in metres to pyTEMlib names in nanometres.
+# CEOS corrector name (Haider notation, metres) -> pyTEMlib names (Krivanek notation, nm),
+# factor, and the sign of the y part.
+# Haider writes chi with p * (x + iy) * w^k * conj(w)^l (Uhlemann & Haider, Ultramicroscopy 72
+# (1998) 109); pyTEMlib writes theta^(n+1)/(n+1) * (C_a cos(m phi) + C_b sin(m phi)), n + 1 = k + l.
+# So C_a = (n+1) p x, and C_b = (n+1) p y for conj(w) terms (A1..A5) but -(n+1) p y for
+# w terms (B2, S3, B4, D4), whose phase turns the other way. D4 is three-fold (C43), B4 one-fold (C41).
 CORRECTOR_TO_PYTEMLIB = {
-    "C1": ("C10",),
-    "A1": ("C12a", "C12b"),
-    "B2": ("C21a", "C21b"),
-    "A2": ("C23a", "C23b"),
-    "C3": ("C30",),
-    "S3": ("C32a", "C32b"),
-    "A3": ("C34a", "C34b"),
-    "D4": ("C41a", "C41b"),
-    "B4": ("C43a", "C43b"),
-    "A4": ("C45a", "C45b"),
+    "C1": (("C10",), 1.0, 1.0),
+    "A1": (("C12a", "C12b"), 1.0, 1.0),
+    "B2": (("C21a", "C21b"), 3.0, -1.0),
+    "A2": (("C23a", "C23b"), 1.0, 1.0),
+    "C3": (("C30",), 1.0, 1.0),
+    "S3": (("C32a", "C32b"), 4.0, -1.0),
+    "A3": (("C34a", "C34b"), 1.0, 1.0),
+    "B4": (("C41a", "C41b"), 5.0, -1.0),
+    "D4": (("C43a", "C43b"), 5.0, -1.0),
+    "A4": (("C45a", "C45b"), 1.0, 1.0),
 }
+
+
+def corrector_to_pytemlib_nm(coefficients: dict | None) -> dict[str, float]:
+    """pyTEMlib aberration values (nm) from CEOS corrector coefficients (metres).
+
+    pyTEMlib's make_chi on the result gives the same aberration function as the
+    CEOS values do in Haider's notation.
+    """
+    converted: dict[str, float] = {}
+    for name, (keys, factor, y_sign) in CORRECTOR_TO_PYTEMLIB.items():
+        values = (coefficients or {}).get(name)
+        if values is None:
+            continue
+        values = np.atleast_1d(values).astype(float)
+        if len(values) != len(keys) and not (len(keys) == 1 and len(values) == 2):
+            raise ValueError(f"Corrector coefficient {name} has {len(values)} value(s); expected {len(keys)}")
+        converted[keys[0]] = factor * values[0] * 1e9
+        if len(keys) == 2:
+            converted[keys[1]] = factor * y_sign * values[1] * 1e9
+    return converted
 
 # Gaussian sigma of the best probe at 300 kV with aberrations corrected.
 # The Spectra 300 datasheet quotes 50 pm resolution.
@@ -71,12 +96,7 @@ class FocusDrift:
 def aberrations_nm(corrector_coefficients: dict | None, voltage_v: float, extra_defocus_m: float) -> dict:
     """pyTEMlib aberration dict (nm) from corrector coefficients (m) plus a defocus offset."""
     ab = pt.get_target_aberrations("Spectra300", TARGET_ABERRATIONS_V)
-    for source, destinations in CORRECTOR_TO_PYTEMLIB.items():
-        values = (corrector_coefficients or {}).get(source)
-        if values is None:
-            continue
-        for destination, value_m in zip(destinations, np.atleast_1d(values)):
-            ab[destination] = float(value_m) * 1e9
+    ab.update(corrector_to_pytemlib_nm(corrector_coefficients))
     ab["C10"] = float(ab.get("C10", 0.0)) + extra_defocus_m * 1e9
     return ab
 
