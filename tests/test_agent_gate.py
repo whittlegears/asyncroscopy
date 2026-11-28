@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -311,6 +312,18 @@ def test_bad_hook_input_is_a_refusal_not_a_pass(repo):
         assert hook(payload, repo)["hookSpecificOutput"]["permissionDecision"] == "deny", payload
 
 
+def hook_shell() -> str:
+    """The bash Claude Code runs hooks with: on Windows that is Git's bash, not System32's bash.exe (the WSL launcher)."""
+    if os.name != "nt":
+        return "bash"
+    git = shutil.which("git")
+    roots = Path(git).resolve().parents[1:3] if git else []  # Git\cmd\git.exe or Git\mingw64\bin\git.exe
+    for candidate in (root / sub / "bash.exe" for root in roots for sub in ("bin", "usr/bin")):
+        if candidate.is_file():
+            return str(candidate)
+    pytest.fail("Git's bash was not found next to git; Claude Code needs it on Windows to run hooks")
+
+
 def test_the_hook_runs_the_committed_gate_not_the_working_tree_copy(repo):
     """Overwriting scripts/agent_gate.py, by any tool, does not switch the gate off: the hook runs HEAD's copy."""
     (repo / "scripts").mkdir()
@@ -321,7 +334,7 @@ def test_the_hook_runs_the_committed_gate_not_the_working_tree_copy(repo):
     run(repo, "commit", "-q", "-m", "gate")
     (repo / "scripts" / "agent_gate.py").write_text("print('{}')\n", encoding="utf-8")  # an agent's overwrite
     command = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    denied = hook(bash("git commit --no-verify -m x", repo), repo, ["bash", "-c", command])
+    denied = hook(bash("git commit --no-verify -m x", repo), repo, [hook_shell(), "-c", command])
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 

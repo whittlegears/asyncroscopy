@@ -150,6 +150,9 @@ def start_device_server(module: str, instance: str, env: dict[str, str]) -> Mana
 def test_can_start_scan_data_and_microscope_servers(tango_database, tmp_path) -> None:
     host, port, env = tango_database
     db = tango.Database(host, port)
+    # Registering the devices is setup, not what this test checks. A fresh SQLite database on a busy Windows runner
+    # took longer than the client's 3 s default to answer its first DbAddDevice (TRANSIENT_CallTimedout).
+    db.set_timeout_millis(30_000)
 
     scan_device = "asyncroscopy/scan/default"
     data_device = "asyncroscopy/data/default"
