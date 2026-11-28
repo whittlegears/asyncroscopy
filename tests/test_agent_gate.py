@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -160,13 +161,13 @@ def test_another_clone_of_the_same_remote_is_still_this_project(repo, tmp_path):
     run(clone, "remote", "set-url", "origin", "https://github.com/owner/name")
     assert gate.same_project(clone, repo)
     with pytest.raises(gate.Refused, match="no-verify"):
-        gate.plan(bash(f"git -C {clone} commit --no-verify -m x", repo), repo)
+        gate.plan(bash(f"git -C {shlex.quote(clone.as_posix())} commit --no-verify -m x", repo), repo)
 
 
 def test_an_unrelated_repository_is_left_to_its_own_checks(repo, tmp_path):
     other = tmp_path / "other"
     run(tmp_path, "init", "-q", str(other))
-    assert gate.plan(bash(f"git -C {other} commit --no-verify -m x", repo), repo) == ([], [])
+    assert gate.plan(bash(f"git -C {shlex.quote(other.as_posix())} commit --no-verify -m x", repo), repo) == ([], [])
 
 
 def test_touching_the_gate_or_its_settings_goes_to_a_person(repo):
@@ -327,5 +328,5 @@ def test_the_hook_runs_the_committed_gate_not_the_working_tree_copy(repo):
 def test_a_path_that_only_contains_the_words_is_not_the_gates_state(repo):
     _, ask = gate.plan(bash("ls /tmp/gate-checkout-x/agent-gate-notes.txt /tmp/agent-gate-x/tree", repo), repo)
     assert ask == []
-    _, ask = gate.plan(bash(f"rm -rf {repo}/.git/agent-gate", repo), repo)
+    _, ask = gate.plan(bash(f"rm -rf {shlex.quote(repo.as_posix())}/.git/agent-gate", repo), repo)
     assert ask
