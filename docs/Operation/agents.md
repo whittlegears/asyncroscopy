@@ -136,7 +136,13 @@ Once per run the sections that share the most words with the request are added t
 
 `$ASYNCROSCOPY_INSTRUMENT_NOTES` names a team's own instrument notes kept in its repository (for example `configs/instrument_notes/raman.md`); they are read as well, and no `INSTRUMENT.md` is seeded then.
 
-Other agent programs read the same notes through the endpoint's `notes_for(request, budget)` tool (read only, not given to models): it returns the matching sections chosen the same way, as `notes` (`source`, `text`, best first) and `text`, with keys already replaced. On an instrument with no notes yet it seeds `INSTRUMENT.md` first. Angstrom uses it to add the instrument's notes to its knowledge library for each request.
+Other agent programs read the same notes through the endpoint's `notes_for(request, budget)` tool (read only, not given to models): it returns the matching sections chosen the same way, as `notes` (`source`, `text`, best first) and `text`, with keys already replaced. On an instrument with no notes yet it seeds `INSTRUMENT.md` first. Angstrom adds what it returns to each request.
+
+## Reference values: the `reference` tool
+
+Models look up reference numbers instead of recalling them. `reference(element, energy_ev, tolerance_ev, query)` (read only, offered to models) answers from pyTEMlib's X-ray emission lines and EELS edge onsets, the tables `view_data` names EDS peaks with, and from a lab's own CSV tables in `<agent memory>/reference/` and `$ASYNCROSCOPY_REFERENCE_TABLES`. Every row carries its source. Edge onsets under 10 eV, and onsets out of order with Z, are left out of pyTEMlib's tables.
+
+Where each kind of context is edited, and `python -m asyncroscopy.agents.context show "<request>"` to see what a request brings in: `asyncroscopy/agents/context/README.md`.
 
 Nothing an agent writes here is reviewed before another run reads it, so it is kept small and checked: a lesson is one short line with keys and ids taken out, refused if it advises getting around safety, never added twice; `LESSONS.md` keeps the newest 100 and `experiments/` the newest 200 pages.
 
