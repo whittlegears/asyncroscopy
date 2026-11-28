@@ -224,17 +224,37 @@ class STAGE(Device):
         return float(self.position_error_m)
 
     def write_position(self, value: list[float]) -> None:
-        """Move to ``value``; NaN on an axis leaves it where it is (checked against the limits where it is)."""
+        self._move(value)
+
+    keeps_nan_axes = False
+
+    def _move(self, value) -> None:
+        """Move to ``value``; NaN (or None) on an axis leaves it where it is, checked against the limits where it is. A
+        backend whose own move can leave an axis alone (``keeps_nan_axes``) gets the NaN; any other gets it filled in."""
         self._refuse_if_held()
-        target = [float(v) for v in value]
-        if any(math.isinf(v) for v in target):
+        target = [math.nan if v is None else float(v) for v in value]
+        if any(math.isinf(v) for v in target) or (target and all(math.isnan(v) for v in target)):
             raise ValueError(f"stage position must be numbers, or NaN for an axis left where it is, got {target}; the stage did not move")
         if any(math.isnan(v) for v in target):
             here = [float(v) for v in self.read_position()]
-            self._check_limits([here[i] if math.isnan(v) and i < len(here) else v for i, v in enumerate(target)])
+            filled = [here[i] if math.isnan(v) and i < len(here) else v for i, v in enumerate(target)]
         else:
-            self._check_limits(target)
-        self._write_position(target)
+            filled = target
+        self._check_limits(filled)
+        self._write_position(target if getattr(self, "keeps_nan_axes", False) else filled)
+
+    @command(dtype_in=str, doc_in=':param request: JSON {"position": [x, y, z, alpha, beta]}; m and deg, null for an axis left where it is.',
+             risk="high", operator_only=True, role="stage.move")
+    def move_axes(self, request: str) -> None:
+        """Move only the axes given (null leaves an axis where it is), checked against the stage and holder limits as
+        a position write is. Tango refuses NaN in an attribute write, so this is how a caller leaves an axis alone."""
+        try:
+            position = json.loads(request)["position"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f'move_axes takes JSON {{"position": [x, y, z, alpha, beta]}} with null for an axis left alone: {exc}') from None
+        if not isinstance(position, list) or len(position) not in (4, 5):
+            raise ValueError(f"move_axes needs a position of 5 values [x, y, z, alpha, beta], got {position!r}; the stage did not move")
+        self._move(position)
 
     def change_tolerances(self) -> tuple[float, float]:
         """(z in m, tilt in deg): how far the reported z and tilts may be from a target before the move counts as changing them."""

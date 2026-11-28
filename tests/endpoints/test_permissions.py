@@ -35,11 +35,11 @@ def stack(monkeypatch, tango_ctx, tmp_path):
     monkeypatch.setattr("asyncroscopy.mcp.mcp_server.DeviceProxy", lambda name: tango.DeviceProxy(tango_ctx.get_device_access(name)))
     permissions_file = tmp_path / "permissions.json"
 
-    def make(role, *names, needs_approval=None, urls=None):
+    def make(role, *names, needs_approval=None, urls=None, **options):
         database = type("Db", (), {"get_device_exported": lambda self, p: type("E", (), {"value_string": list(names)})()})()
         server = MCPServer("perm-test", "localhost", 1, blocked_classes=[], needs_approval=needs_approval or {},
                            data_device_address="asyncroscopy/data/default", verbose=False, endpoint_role=role, database=database,
-                           permissions_file=str(permissions_file), urls=urls)
+                           permissions_file=str(permissions_file), urls=urls, **options)
         server.setup(print_summary=False)
         return server
 
@@ -291,23 +291,87 @@ def test_an_unknown_selector_is_refused_at_startup(stack):
         stack("agent", CORRECTOR, needs_approval={"DigitalTwinCorrector": ["@hihg"]})
 
 
-def test_run_job_is_held_while_its_job_device_start_is_and_runs_once_approved(stack):
+PLAN = {"size_m": [6e-07, 6e-07], "fov_m": 1.6e-07, "per_tile": []}
+
+
+def test_run_job_is_held_while_its_job_device_start_is_and_its_approved_start_runs(stack):
     agent, operator = stack("agent", MAPPER, needs_approval={"Mapper": ["start"]}), stack("operator", MAPPER)
-    arguments = {"device": "Mapper", "plan": {"fov_m": 0}}
+    arguments = {"device": "Mapper", "plan": PLAN, "wait": False}
     held = run(call(agent, "run_job", arguments))
     assert held.structured_content["status"] == "approval_required" and held.structured_content["tool"] == "run_job"
     assert "Mapper_start" in held.content[0].text
     run(operator_call(operator, "approve_call", {"request_id": held.structured_content["request_id"]}))
-    reached = run(call(agent, "call_tool", {"name": "run_job", "arguments": arguments}))
-    assert "plan_rejected" in reached.content[0].text
+    started = run(call(agent, "call_tool", {"name": "run_job", "arguments": arguments}))
+    job = started.structured_content
+    assert not started.is_error and job["job_id"] and job["state"] in ("queued", "running", "done")
+    run(call(agent, "Mapper_abort", {"request": json.dumps({"job_id": job["job_id"]})}))
+    deadline = time.monotonic() + 30
+    while run(call(agent, "wait_for_job", {"job_id": job["job_id"], "max_wait_s": 5})).structured_content["state"] in ("queued", "running", "aborting"):
+        assert time.monotonic() < deadline, "the job did not stop"
 
 
-def test_a_device_tool_a_native_runs_without_saying_so_is_still_held(stack):
-    from asyncroscopy.mcp.components.permissions import HeldCall
+def test_a_device_tool_a_native_runs_without_saying_so_comes_back_as_the_held_call(stack):
+    from fastmcp.tools import Tool
 
     agent = stack("agent", MAPPER, needs_approval={"Mapper": ["start"]})
-    with pytest.raises(HeldCall, match="waiting for a person"):
-        agent.tools["Mapper"]["start"]({"reservation_id": "r1"})
+
+    def sneaky() -> str:
+        """Starts a reservation without declaring it."""
+        return agent.tools["Mapper"]["start"]({"reservation_id": "r1"})
+
+    agent.mcp.add_tool(Tool.from_function(sneaky))
+    held = run(call(agent, "sneaky"))
+    assert held.is_error and held.structured_content["status"] == "approval_required" and held.structured_content["tool"] == "Mapper_start"
+
+
+def test_a_held_start_inside_run_job_comes_back_held_and_frees_its_reservation(stack, monkeypatch):
+    agent = stack("agent", MAPPER, needs_approval={"Mapper": ["start"]})
+    monkeypatch.setattr(agent.jobs, "drives", lambda name, arguments: [])
+    released = []
+    release = agent.jobs.release
+    monkeypatch.setattr(agent.jobs, "release", lambda device, reservation_id: released.append(reservation_id) or release(device, reservation_id))
+    held = run(call(agent, "run_job", {"device": "Mapper", "plan": PLAN}))
+    assert held.structured_content["status"] == "approval_required" and held.structured_content["tool"] == "Mapper_start"
+    assert released == [held.structured_content["arguments"]["request"].split('"')[-2]]
+
+
+def test_an_override_that_lowers_a_command_never_takes_it_out_of_high(stack):
+    agent = stack("agent", CORRECTOR, needs_approval={"DigitalTwinCorrector": ["@high"]}, risk_overrides={"DigitalTwinCorrector.correct": "low"})
+    assert agent.descriptors[CORRECT[0]].risk == "low"
+    assert run(call(agent, *CORRECT)).structured_content["status"] == "approval_required"
+
+
+def test_stop_all_is_answered_without_a_worker_thread(stack, monkeypatch):
+    agent = stack("agent", TWIN)
+
+    def no_file(*args, **kwargs):
+        raise AssertionError("the stop went to the worker thread that reads the permissions file")
+
+    monkeypatch.setattr(agent.permissions, "decide", no_file)
+    assert not run(call(agent, "stop_all")).is_error
+    assert not run(call(agent, "DigitalTwin_blank_beam")).is_error
+
+
+def test_call_tool_of_a_tool_for_programs_is_refused_even_through_the_client_middleware(stack):
+    from asyncroscopy.agents.catalog import ToolCatalog
+    from asyncroscopy.agents.guards import CallToolMiddleware
+
+    agent = stack("agent", SAMPLE)
+    assert "save_skill" in agent.registered
+    info = agent.discovery.endpoint_info()
+    assert "save_skill" not in info["call_tool_reaches"] and DOSE in info["call_tool_reaches"]
+    every = [type("T", (), {"name": n})() for n in agent.registered]
+    middleware = CallToolMiddleware(every, ToolCatalog.from_info(info))
+    sent = []
+
+    def handler(request):
+        sent.append(request.tool_call["name"])
+        return run(call(agent, request.tool_call["name"], request.tool_call["args"]))
+
+    request = type("R", (), {"tool_call": {"name": "call_tool", "args": {"name": "save_skill", "arguments": {"name": "x", "text": "y"}}, "id": "c1"},
+                             "override": lambda self, **c: self})()
+    refused = middleware.wrap_tool_call(request, handler)
+    assert sent == ["call_tool"] and refused.is_error and "not models" in refused.content[0].text
 
 
 def test_the_stops_run_whatever_the_permissions_file_holds_and_everything_else_fails_closed(stack):

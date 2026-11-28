@@ -78,6 +78,13 @@ class ToolDescriptor:
     stop: bool = False
     job_start: bool = False
     void: bool = False  # takes no argument
+    declared_risk: str = ""  # the risk the declarations and rules give it, before any mcp.safety.risk override
+
+    @property
+    def held_risk(self) -> str:
+        """The risk an mcp.needs_approval selector goes by: high when either the declarations or an override say so, so
+        an override can add a command to "@high" but never take one out of it."""
+        return "high" if "high" in (self.risk, self.declared_risk) else self.risk
 
 
 @dataclass
@@ -192,7 +199,7 @@ def describe_command(device: DeviceInfo, command: str, *, overrides: dict[str, s
         dev_class=device.dev_class, role_source=role_source, risk_source=source,
         routine=not marked_high and listed,
         stop=hint.get("stop") is True, job_start=device.envelope and command == "start",
-        void=_is_void(device.in_types.get(command)),
+        void=_is_void(device.in_types.get(command)), declared_risk=rule_risk(device, command),
     )
 
 

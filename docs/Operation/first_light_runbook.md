@@ -404,6 +404,13 @@ The e-stop blanks the beam through a second AutoScript connection, so it does no
 It cannot stop a stage move: AutoScript 1.18 has no software stop for the CompuStage. `stop_all` lists such
 microscopes under `not_stopped`; stop the stage at the microscope's own controls.
 
+`stop_all` calls every device's declared stop, and a stop latches: the microscope's `stop_beam` holds the beam
+blanked, and the EELS detector's `stop` holds it stopped. While latched, a device refuses every command whose role
+exposes the sample (acquisitions, unblanking, the vendor autofocus routines), and a frame the beam was blanked or
+stopped during is not saved, though its dose goes in the ledger, marked discarded. The latch is kept on disk
+(`ASYNCROSCOPY_STOP_DIR`, default `outputs/stop`), so a restarted server comes back stopped. Only a person releases
+it, with each device's `clear_stop` (operator only).
+
 ## Never run on the microscope
 
 * `startup_scripts/check_stack.py`: digital twin only. It moves the stage to z = 0 and both tilts 0

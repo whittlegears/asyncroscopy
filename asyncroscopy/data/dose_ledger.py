@@ -19,8 +19,8 @@ Each line keeps the sample load and whether the beam current was measured (``bea
 
 What it does not count yet, and says so in every reply (``NOT_COUNTED``): exposures saved without those
 attributes (camera frames), and the beam left unblanked while the stage moves or the instrument waits. The box is
-centred on the recorded stage position plus the image shift on the stage (``image_shift_stage_m``, else
-``image_shift_m`` turned by ``scan_to_stage``). A frame taken with no sample load recorded is kept under
+centred on the recorded stage position plus the image shift on the stage (``image_shift_stage_m``, through the
+instrument's ``image_shift_to_stage``; else ``image_shift_m`` as it is). A frame taken with no sample load recorded is kept under
 ``sample_load_id`` null and never counted for a sample.
 
 The ledger is one append-only JSON-lines file shared by every device server on the computer
@@ -118,8 +118,6 @@ def exposure_of(attrs: dict) -> dict | None:
         return None
     matrix = _matrix(attrs.get("scan_to_stage"))
     shift = _vector(attrs.get("image_shift_stage_m")) or _vector(attrs.get("image_shift_m"))
-    if shift is not None and attrs.get("image_shift_stage_m") is None and matrix is not None:
-        shift = _turn(matrix, shift[0], shift[1])
     if shift is not None:  # the field's centre is the stage plus the image shift
         stage = [stage[0] + shift[0], stage[1] + shift[1], *stage[2:]]
     source = {"current_source": str(attrs["beam_current_source"])} if attrs.get("beam_current_source") else {}
@@ -151,12 +149,14 @@ def exposure_of(attrs: dict) -> dict | None:
     }
 
 
-def record_frame(attrs: dict, sample_load_id: str | None, key: str, instrument_id: str) -> bool:
-    """Append the frame ``attrs`` describe to the ledger; False (nothing written) when they do not describe one."""
+def record_frame(attrs: dict, sample_load_id: str | None, key: str, instrument_id: str, discarded: str | None = None) -> bool:
+    """Append the frame ``attrs`` describe to the ledger; False (nothing written) when they do not describe one. A
+    ``discarded`` exposure (its data was refused) still counts: the beam reached the sample."""
     exposure = exposure_of(attrs)
     if exposure is None:
         return False
-    record = {"at": time.time(), "sample_load_id": sample_load_id, "instrument_id": instrument_id, "key": key, **exposure}
+    record = {"at": time.time(), "sample_load_id": sample_load_id, "instrument_id": instrument_id, "key": key, **exposure,
+              **({"discarded": discarded} if discarded else {})}
     try:
         chain_append(ledger_path(), record)
     except (OSError, ValueError) as exc:  # an unreadable integrity key must not lose the dose, so the line is kept unsealed and verify reports it

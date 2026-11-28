@@ -630,8 +630,8 @@ class MCPServer:
         rules = self.config.needs_approval
         found = []
         for dev_class in sorted(c for c in rules if c != "*"):
-            unheld = sorted(t.command for t in devices if t.dev_class == dev_class and t.risk == "high" and t.acts and t.command
-                            and not names_command(rules, dev_class, t.command, t.acts, t.risk) and not hard_blocked(dev_class, t.command))
+            unheld = sorted(t.command for t in devices if t.dev_class == dev_class and t.held_risk == "high" and t.acts and t.command
+                            and not names_command(rules, dev_class, t.command, t.acts, t.held_risk) and not hard_blocked(dev_class, t.command))
             if unheld:
                 found.append(f"needs_approval holds some {dev_class} commands but not its high-risk {', '.join(unheld)}; "
                              f"list them too, or write {dev_class}: [\"@high\"]")

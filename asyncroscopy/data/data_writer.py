@@ -80,7 +80,6 @@ def save_acquisition(
     """
     if output_format not in (".h5", ".tiff"):
         raise ValueError(f"Unsupported output_format {output_format!r}; expected '.h5' or '.tiff'")
-    _check_beam_held(device)
     detector_list = list(detectors) if isinstance(detectors, (list, tuple)) else [detectors]
     data_list = list(data) if isinstance(data, (list, tuple)) else [data]
     if not data_list:
@@ -89,6 +88,7 @@ def save_acquisition(
     # Use the value init_device stored and do not call device.get_name here. A device object made without Tango's own initialisation crashes on that call.
     instrument_id = getattr(device, "instrument_id", None) or type(device).__name__
     sample = current_sample(sample_of(device))
+    _check_beam_held(device, [attrs_list[0] or {}], sample, instrument_id, acquisition_type)
     role = _role()
 
     if output_format == ".tiff":
@@ -144,11 +144,30 @@ def _register(device, data_server, path: Path, attrs: dict, sample: dict, instru
     return key
 
 
-def _check_beam_held(device) -> None:
-    """Refuse to store an acquisition the beam was blanked or stopped during (the device's ``assert_beam_held``)."""
+def _check_beam_held(device, exposures: list[dict], sample: dict, instrument_id: str, what: str, kept: Path | None = None) -> None:
+    """Refuse to store an acquisition the beam was blanked or stopped during (the device's ``assert_beam_held``). The
+    sample was still exposed until then, so its exposures go in the dose ledger first, marked discarded, under the
+    quarantined file ``kept`` when there is one."""
     check = getattr(device, "assert_beam_held", None)
-    if callable(check):
+    if not callable(check):
+        return
+    try:
         check()
+    except Exception as exc:
+        reason = f"discarded: {exc}"
+        for one in exposures:
+            _ledger(device, one, sample, str(kept) if kept is not None else f"discarded {what}", instrument_id, discarded=reason)
+        raise
+
+
+def quarantine(path: Path) -> Path:
+    """Move a vendor file that must not count as data into a ``discarded`` folder beside it (never deleted: it is
+    the only record of what the instrument did); returns where it went."""
+    path = Path(path)
+    target = path.parent / "discarded" / path.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    path.replace(target)
+    return target
 
 
 def save_acquisition_stream(
@@ -185,7 +204,7 @@ def save_acquisition_stream(
                 h5.flush()
             if dset is None:
                 raise ValueError("save_acquisition_stream called with no rows")
-            _check_beam_held(device)
+            _check_beam_held(device, list(spot_attrs), sample, instrument_id, acquisition_type)
             for key, value in {**role, "detector": detector, **dataset_attrs}.items():
                 dset.attrs[key] = value if isinstance(value, (str, int, float, bool, np.number)) else json.dumps(value)
     except BaseException:
@@ -200,11 +219,12 @@ def record_vendor_file(device: Any, path: Path, frame_attrs: dict) -> str:
     as one frame (``frame_attrs``); its local path is its key."""
     instrument_id = getattr(device, "instrument_id", None) or type(device).__name__
     key = str(path)
-    try:
-        _check_beam_held(device)
-    except Exception:
-        Path(path).unlink(missing_ok=True)
-        raise
+    if callable(getattr(device, "assert_beam_held", None)):
+        try:
+            device.assert_beam_held()
+        except Exception:
+            kept = quarantine(Path(path)) if Path(path).exists() else None
+            _check_beam_held(device, [frame_attrs], current_sample(sample_of(device)), instrument_id, "vendor file", kept=kept)
     _seal(device, Path(path), instrument_id)
     _ledger(device, frame_attrs, current_sample(sample_of(device)), key, instrument_id)
     return key
@@ -234,12 +254,12 @@ def _seal(device, path: Path, instrument_id: str) -> None:
         _report(device, f"the integrity manifest did not seal {path}: {type(exc).__name__}: {exc}")
 
 
-def _ledger(device, attrs: dict, sample: dict, key: str, instrument_id: str) -> None:
+def _ledger(device, attrs: dict, sample: dict, key: str, instrument_id: str, discarded: str | None = None) -> None:
     """Add the frame to the dose ledger (the detectors saw one frame). The data is already saved, so a ledger that
     cannot be written is reported on the device's error stream, not raised: a caller that lost the key would take
     the frame again and double the real dose."""
     try:
-        recorded = record_frame(attrs, sample.get("sample_load_id"), key, instrument_id)
+        recorded = record_frame(attrs, sample.get("sample_load_id"), key, instrument_id, discarded=discarded)
     except Exception as exc:
         _report(device, f"the dose ledger did not record {key}: {type(exc).__name__}: {exc}")
         return

@@ -263,13 +263,13 @@ class AutoScriptMicroscope(ElectronMicroscope):
         """Accelerating voltage in volts; the last reading while a command holds the instrument."""
         if self._microscope is None:
             return float("nan")
-        return self._locked_read("acceleration_voltage", lambda: self._microscope.source.acceleration_voltage.value, lambda: float("nan"))
+        return self._locked_read("acceleration_voltage", lambda: self._microscope.source.acceleration_voltage.value)
 
     def read_camera_length(self) -> float:
         """Camera length in meters (only meaningful in DIFFRACTION mode); the last reading while a command holds the instrument."""
         if self._microscope is None:
             return float("nan")
-        return self._locked_read("camera_length", lambda: self._microscope.optics.camera_length.value.calibrated, lambda: float("nan"))
+        return self._locked_read("camera_length", lambda: self._microscope.optics.camera_length.value.calibrated)
 
     keeps_nan_axes = True
 
@@ -786,7 +786,10 @@ class AutoScriptMicroscope(ElectronMicroscope):
         stage_proxy = self._detector_proxies.get("stage")
         if stage_proxy is None:
             raise ValueError("no STAGE device is configured (stage_device_address): it checks the travel limits, so moves go through it")
-        stage_proxy.position = target  # the STAGE device refuses a move outside its limits
+        if any(math.isnan(v) for v in target):
+            stage_proxy.move_axes(json.dumps({"position": [None if math.isnan(v) else v for v in target]}))  # Tango refuses NaN in an attribute
+        else:
+            stage_proxy.position = target  # the STAGE device refuses a move outside its limits
 
     def _auto_focus(self):
         """Run the vendor autofocus: OptiSTEM C1A1 in STEM (returning its quality), the objective auto-stigmator

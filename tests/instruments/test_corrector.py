@@ -95,3 +95,27 @@ def test_the_ceos_corrector_sends_no_correction_until_its_writes_are_allowed():
     CEOSCorrector._correct_aberration(device, "C1", [1e-9])
     assert sent == [("correctAberration", {"name": "C1", "value": [1e-9]})]
     assert CEOSCorrector.TangoClassClass.device_property_list["allow_writes"][2] is False
+
+
+def test_a_stopped_corrector_refuses_tableaux_measurements_and_corrections_until_clear_stop(corrector_proxy):
+    corrector_proxy.stop()
+    for call in (
+        lambda: corrector_proxy.acquire_tableau("Fast 1"),
+        lambda: corrector_proxy.measure_c1a1(),
+        lambda: corrector_proxy.measure_aberrations(),
+        lambda: corrector_proxy.correct_aberration("C1 1e-9"),
+        lambda: corrector_proxy.correct([[1e-9], ["C1"]]),
+    ):
+        with pytest.raises(tango.DevFailed, match="clear_stop"):
+            call()
+    corrector_proxy.clear_stop()
+    assert "result" in json.loads(corrector_proxy.acquire_tableau("Fast 1"))
+
+
+def test_an_unreadable_stop_file_keeps_the_device_stopped(tmp_path, monkeypatch):
+    from asyncroscopy.instruments.common import stop_latch
+
+    monkeypatch.setenv(stop_latch.STOP_DIR_ENV, str(tmp_path))
+    stop_latch.stop_path("asyncroscopy/corrector/default").write_text("{not json", encoding="utf-8")
+    assert stop_latch.load("asyncroscopy/corrector/default")
+    assert stop_latch.load("asyncroscopy/corrector/other") == ""

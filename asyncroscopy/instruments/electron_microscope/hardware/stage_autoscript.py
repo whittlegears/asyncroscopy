@@ -55,6 +55,8 @@ class AutoScriptSTAGE(STAGE):
     hardware boundary.
     """
 
+    keeps_nan_axes = True  # AutoScript leaves an axis given as None where it is
+
     # ------------------------------------------------------------------
     # Device properties — set per-deployment in the Tango DB
     # ------------------------------------------------------------------

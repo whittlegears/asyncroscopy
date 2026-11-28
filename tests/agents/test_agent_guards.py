@@ -341,10 +341,13 @@ def test_a_call_tool_call_runs_as_the_tool_it_names_for_every_check_after_it():
         return ToolMessage(json.dumps({"job_id": "j1", "state": "done"}), tool_call_id="call-1", name=request.tool_call["name"])
 
     plan = {"device": "Mapper", "plan": {"size_m": [6e-7, 6e-7]}}
-    middleware = CallToolMiddleware([SimpleNamespace(name="run_job")])
+    from asyncroscopy.agents.catalog import ToolCatalog
+
+    middleware = CallToolMiddleware([SimpleNamespace(name="run_job"), SimpleNamespace(name="save_skill")], ToolCatalog(call_tool_reaches=["run_job"]))
     middleware.wrap_tool_call(FakeToolRequest("call_tool", {"name": "run_job", "arguments": plan}), handler)
     middleware.wrap_tool_call(FakeToolRequest("call_tool", {"name": "Unknown_tool", "arguments": {}}), handler)
-    assert seen == [("run_job", plan), ("call_tool", {"name": "Unknown_tool", "arguments": {}})]
+    middleware.wrap_tool_call(FakeToolRequest("call_tool", {"name": "save_skill", "arguments": {}}), handler)
+    assert seen == [("run_job", plan), ("call_tool", {"name": "Unknown_tool", "arguments": {}}), ("call_tool", {"name": "save_skill", "arguments": {}})]
     history = [HumanMessage("map it"), AIMessage("", tool_calls=[{"name": "call_tool", "args": {"name": "run_job", "arguments": plan}, "id": "c1"}]),
                ToolMessage(json.dumps({"job_id": "j1", "state": "done"}), tool_call_id="c1")]
     assert finished_job(history, plan)["job_id"] == "j1" and tool_rounds(history)[0][0] == "run_job"

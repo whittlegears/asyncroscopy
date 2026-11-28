@@ -20,6 +20,15 @@ releases a held call on the operator endpoint. An app only shows the held call a
   their own.
 - **A workflow resumes when asked.** A run waiting on a held call stays `waiting` until `resume_workflow` is
   called after the approval; nothing polls the operator endpoint.
+- **An approval is for the caller who asked.** A held call is matched by tool, arguments and `requested_by`, so
+  another caller's identical call makes a request of its own. Without `mcp.auth`, `requested_by` is the
+  self-reported `X-Asyncroscopy-Caller` header, which any client can set to any name: there it keeps agents from
+  using each other's approvals by accident, not on purpose. Only with `mcp.auth` is it the verified token's subject.
+- **A native tool is held when a device tool it runs is.** `run_job` needs what the strictest of its job device's
+  `reserve` and `start` needs, and is held as `run_job` with its own arguments. A device tool any other native runs
+  inside its call is checked too, and comes back as that tool's held call.
+- **`"@high"` goes by what a command declares.** A command is held when its declaration or an `mcp.safety.risk`
+  override makes it high, so an override can add a command to `"@high"` but never take one out.
 - **Init, Kill and RestartServer stay hidden** on every endpoint, as before; `Disconnect` is listed on the
   agent endpoint with permission `never` and refused. The operator endpoint lists none of the four.
 - **A TIFF acquisition has no `primary_array`**: the file is the one array.

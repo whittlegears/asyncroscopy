@@ -19,7 +19,7 @@ def build_middleware(names: Iterable[str], *, prompt: str, tool_names: set[str],
     """One middleware per name, in order (the first wraps the rest), after the one that always comes first: a call_tool
     call runs as the tool it names (``CallToolMiddleware``), so every check here sees the real tool. ``tool_names``: the
     model's tools; ``offered``: every tool of the endpoint; ``tools``: the LangChain tools (job_wait calls wait_for_job);
-    ``every``: the LangChain tools of the whole endpoint, which call_tool reaches (``tools`` when None);
+    ``every``: the LangChain tools a call_tool call may be run as, of those the catalog says call_tool reaches (``tools`` when None);
     ``catalog``: what the endpoint's tools are (the claim check knows from it which calls acquire or move);
     ``memory``: ``Memory.notes_for``, given the profile's notes budget; ``profile``: the agent profile, whose
     skill limits and tool gates the skills middleware applies (none of either when None)."""
@@ -43,4 +43,4 @@ def build_middleware(names: Iterable[str], *, prompt: str, tool_names: set[str],
     unknown = [n for n in names if n not in makers]
     if unknown:
         raise ValueError(f"unknown middleware {unknown}; known: {list(makers)}")
-    return [CallToolMiddleware(every if every is not None else tools), *(makers[name]() for name in names)]
+    return [CallToolMiddleware(every if every is not None else tools, catalog), *(makers[name]() for name in names)]

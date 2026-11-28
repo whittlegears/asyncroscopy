@@ -80,6 +80,9 @@ class FakeStageProxy:
     _check_limits = STAGE._check_limits
     change_tolerances = STAGE.change_tolerances
     read_position = STAGE.read_position
+    _move = STAGE._move
+    move_axes = STAGE.move_axes
+    keeps_nan_axes = AutoScriptSTAGE.keeps_nan_axes
     _check_z_and_tilt = STAGE._check_z_and_tilt
     _refuse_if_held = STAGE._refuse_if_held
     read_beta_tilt_enabled = STAGE.read_beta_tilt_enabled
@@ -95,6 +98,8 @@ class FakeStageProxy:
 
     @position.setter
     def position(self, value):
+        if any(math.isnan(float(v)) or math.isinf(float(v)) for v in value):  # as Tango refuses an attribute write
+            raise tango.DevFailed(tango.DevError())
         STAGE.write_position(self, value)
 
 

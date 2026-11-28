@@ -70,16 +70,8 @@ class ScanningBeamTwin(TwinBlanker):
         self._image_shift = np.asarray(shift, dtype=np.float64)
 
     def _scan_rotation_rad(self) -> float:
-        """The twin's own scan rotation: its scan and its image shift both turn by it on the stage."""
+        """The twin's own scan rotation; it turns the raster, while the image shift moves the field along the stage axes."""
         return math.radians(float(getattr(getattr(self, "_scan_params", None), "rotation_deg", 0.0) or 0.0))
-
-    def _shift_on_stage(self) -> np.ndarray:
-        """Where the image shift puts the field on the stage: turned by the scan rotation, as the scan is."""
-        angle = self._scan_rotation_rad()
-        if not angle:
-            return self._image_shift
-        c, s = math.cos(angle), math.sin(angle)
-        return np.array([[c, -s], [s, c]]) @ self._image_shift
 
     def _beam_current_pa(self) -> float:
         return 0.0 if self._blanked else self._detector_params.beam_current_pa
@@ -214,7 +206,7 @@ class ScanningBeamTwin(TwinBlanker):
 
     def _beam_xy_at(self, t: float) -> np.ndarray:
         """Where the scan is centred at sim time ``t``: the true stage position plus the image shift."""
-        return np.asarray(self._stage.true_xy_at(t), dtype=np.float64) + self._shift_on_stage()
+        return np.asarray(self._stage.true_xy_at(t), dtype=np.float64) + self._image_shift
 
     def _support_angstrom(self, x: float, y: float) -> float:
         """Support film (the specimen's) plus contamination (the beam's doing) at a sample point, in angstrom."""

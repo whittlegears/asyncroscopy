@@ -75,6 +75,8 @@ class Discovery:
                       for name, t in sorted(tools.items())},
             # The general agent's own tool selection, so other harnesses can match it.
             "agent_tools": self.agent_tool_globs(),
+            # The tools call_tool runs for this caller; a client resolves call_tool calls to these only.
+            "call_tool_reaches": self.call_tool_reaches(),
             # Devices whose declarations could not be read: only the operator endpoint offers more than State and Status.
             "devices_without_hints": sorted(p for p, d in server.devices.items() if d.hints_unreadable),
             "discovery_warnings": list(server.discovery_warnings),
@@ -97,6 +99,13 @@ class Discovery:
 
         return {"find_tools", CALL_TOOL, *tool_lists(self.agent_profile).not_for_models}
 
+    def call_tool_reaches(self) -> list[str]:
+        """The tools find_tools lists and call_tool runs for the current caller. endpoint_info reports them, so a client
+        that runs a call_tool call as the tool it names (asyncroscopy.agents.guards.CallToolMiddleware) never resolves
+        one call_tool would refuse."""
+        hidden = self.hidden_from_models()
+        return sorted(n for n in self.server.registered if n not in hidden and self.server.may_call(n))
+
     @tool()
     def find_tools(self, query: str = "", limit: int = 40) -> dict[str, Any]:
         """Every tool this instrument offers, including ones not in your tool list. query: words to look for in a
@@ -105,10 +114,7 @@ class Discovery:
         server = self.server
         words = [w for w in re.split(r"\W+", query.lower()) if w]
         matches = []
-        hidden = self.hidden_from_models()
-        for name in sorted(server.registered):
-            if name in hidden or not server.may_call(name):
-                continue
+        for name in self.call_tool_reaches():
             registered = server.registered[name]
             description = (registered.description or "").strip()
             text = f"{name.lower()} {description.lower()}"
@@ -127,7 +133,7 @@ class Discovery:
         registered = self.server.registered.get(name)
         if registered is None:
             raise ToolError(f"no tool {name!r} here; find_tools lists what this instrument offers")
-        if not self.server.may_call(name):
+        if name not in self.call_tool_reaches():
             raise ToolError(f"{name} refused: your token does not grant the role it needs")
         return await registered.run(dict(arguments or {}))
 

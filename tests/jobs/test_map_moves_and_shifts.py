@@ -2,8 +2,8 @@
 
 * A tile move changes x and y only (NaN for z and the tilts), and waits as long as the instrument lets a stage move take.
 * A stage_moving read that fails for any reason but "this instrument has none" stops the job instead of reading as arrived.
-* The profile's image shift is on the stage: it goes through the instrument's scan_to_stage both ways.
-* Live drift tracking on hardware needs a measured scan_to_stage.
+* The profile's image shift is on the stage: it goes through the instrument's image_shift_to_stage both ways.
+* Live drift tracking on hardware needs a measured image_shift_to_stage.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def _failed(reason: str) -> tango.DevFailed:
 
 
 class Microscope:
-    def __init__(self, transform=None, moving=False, source="scan_rotation"):
+    def __init__(self, transform=None, moving=False, source="assumed"):
         self.calls, self.timeouts, self.shift = [], [], [0.0, 0.0]
         self.transform, self.source, self.moving = transform, source, moving
 
@@ -43,7 +43,7 @@ class Microscope:
         self.calls.append(list(position))
 
     def get_parameters(self):
-        return json.dumps({"scan_to_stage": self.transform, "scan_to_stage_source": self.source})
+        return json.dumps({"image_shift_to_stage": self.transform, "image_shift_to_stage_source": self.source})
 
     def get_image_shift(self):
         return list(self.shift)
@@ -91,22 +91,22 @@ def test_the_profiles_image_shift_is_on_the_stage():
     profile.set_image_shift(job, [0.0, 2e-8])  # +y on the stage is +x of the instrument's shift
     assert microscope.shift == pytest.approx([2e-8, 0.0], abs=1e-20)
     assert profile.get_image_shift(job) == pytest.approx([0.0, 2e-8], abs=1e-20)
-    assert job["scan_to_stage"]["matrix"] == turn  # kept with the job, so the shift put back uses the same one
+    assert job["image_shift_to_stage"]["matrix"] == turn  # kept with the job, so the shift put back uses the same one
     assert profile.shift_on_stage(job, [1e-8, 0.0]) == pytest.approx([0.0, 1e-8], abs=1e-20)
 
 
-def test_an_unknown_transform_refuses_the_shift():
-    profile = stem(Microscope(transform=None, source="unknown"))
-    with pytest.raises(ValueError, match="cannot be placed on the stage"):
-        profile.set_image_shift({}, [1e-9, 0.0])
+def test_an_instrument_that_reports_no_shift_transform_is_taken_as_the_identity():
+    microscope = Microscope(transform=None)
+    stem(microscope).set_image_shift({}, [1e-9, 0.0])
+    assert microscope.shift == pytest.approx([1e-9, 0.0])
 
 
-@pytest.mark.parametrize("source, refused", [("calibrated", False), ("scan_rotation", True), ("unknown", True)])
+@pytest.mark.parametrize("source, refused", [("calibrated", False), ("assumed", True), (None, True)])
 def test_tracking_on_hardware_needs_a_measured_transform(source, refused):
     profile = stem(Microscope(transform=np.eye(2).tolist(), source=source), simulated=False)
     if refused:
-        with pytest.raises(ValueError, match="measured scan_to_stage"):
+        with pytest.raises(ValueError, match="measured image_shift_to_stage"):
             profile.check_tracking({})
     else:
         profile.check_tracking({})
-    stem(Microscope(transform=np.eye(2).tolist(), source="scan_rotation"), simulated=True).check_tracking({})
+    stem(Microscope(transform=np.eye(2).tolist(), source="assumed"), simulated=True).check_tracking({})

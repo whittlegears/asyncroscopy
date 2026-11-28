@@ -38,10 +38,12 @@ class ToolInfo:
 class ToolCatalog:
     """The instrument endpoint's tools by name. ``known``: it came from the endpoint (an empty catalog knows nothing)."""
 
-    def __init__(self, tools: Iterable[ToolInfo] = (), known: bool = True, job_limits: Mapping | None = None) -> None:
+    def __init__(self, tools: Iterable[ToolInfo] = (), known: bool = True, job_limits: Mapping | None = None,
+                 call_tool_reaches: Iterable[str] = ()) -> None:
         self.tools = {t.name: t for t in tools}
         self.known = known
         self.job_limits = {str(k): v for k, v in (job_limits or {}).items() if v is not None}  # endpoint_info's job_limits
+        self.call_tool_reaches = frozenset(call_tool_reaches)  # the tools the endpoint's call_tool runs for this caller
 
     @classmethod
     def unknown(cls) -> ToolCatalog:
@@ -54,10 +56,11 @@ class ToolCatalog:
         raw = info.get("tools") if isinstance(info, Mapping) else None
         if not isinstance(raw, Mapping) or not raw:
             return cls.unknown()
-        limits = info.get("job_limits")
+        limits, reaches = info.get("job_limits"), info.get("call_tool_reaches")
         return cls((ToolInfo(name=str(name), device=t.get("device"), command=t.get("command"), role=str(t.get("role") or "other"),
                              risk=str(t.get("risk") or "high"), acts=bool(t.get("acts", True)))
-                    for name, t in raw.items() if isinstance(t, Mapping)), job_limits=limits if isinstance(limits, Mapping) else None)
+                    for name, t in raw.items() if isinstance(t, Mapping)), job_limits=limits if isinstance(limits, Mapping) else None,
+                   call_tool_reaches=[str(n) for n in reaches] if isinstance(reaches, list) else ())
 
     def get(self, name: str) -> ToolInfo | None:
         return self.tools.get(name)

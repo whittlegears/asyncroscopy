@@ -72,8 +72,8 @@ def _held(rules: dict, dev_class: str) -> tuple[set[str], set[str]]:
     hints = declared_hints(cls)
     device = DeviceInfo(prefix=dev_class, dev_class=dev_class, hints=hints)
     tools = [describe_command(device, command, overrides={}, routine=None, warnings=[]) for command in hints]
-    held = {t.command for t in tools if names_command(rules, dev_class, t.command, t.acts, t.risk)}
-    high = {t.command for t in tools if t.risk == "high" and t.acts and not hard_blocked(dev_class, t.command)}
+    held = {t.command for t in tools if names_command(rules, dev_class, t.command, t.acts, t.held_risk)}
+    high = {t.command for t in tools if t.held_risk == "high" and t.acts and not hard_blocked(dev_class, t.command)}
     return held, high
 
 

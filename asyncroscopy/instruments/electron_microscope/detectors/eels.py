@@ -11,6 +11,7 @@ import tango
 from tango import AttrWriteType, DevState, DevVarFloatArray
 from tango.server import Device, attribute, device_property
 
+from asyncroscopy.instruments.common import stop_latch
 from asyncroscopy.utils.commands import action_hints_attribute, command
 
 
@@ -76,6 +77,8 @@ class EELSBase(Device):
         self._number_of_frames = 1
         self._offset = float("nan")
         self._data_proxy = None
+        self._device_name = self.get_name()
+        self._stop_reason = stop_latch.load(self._device_name)
         self._connect_data_proxy()
 
         self.info_stream("EELS device initialised")
@@ -139,8 +142,26 @@ class EELSBase(Device):
 
     @command(dtype_out=str, risk="high", role="acquire.spectrum")
     def acquire_eels_spectrum(self) -> str:
-        """Acquire a spectrum and return its DATA/Tiled key or local path."""
+        """Acquire a spectrum and return its DATA/Tiled key or local path. Refused while stop holds the detector."""
+        if getattr(self, "_stop_reason", ""):
+            raise stop_latch.StopLatched(f"acquire_eels_spectrum refused: this detector was stopped ({self._stop_reason}); call clear_stop when it is safe to go on")
         return self._acquire_eels_spectrum()
+
+    @command(risk="low", role="safe_stop", stop=True)
+    def stop(self) -> None:
+        """Hold the detector stopped: acquisitions are refused until clear_stop, and a restart keeps the hold. The e-stop
+        calls it with every other device's stop."""
+        self._stop_reason = stop_latch.stopped_reason()
+        stop_latch.save(self._latch_name(), self._stop_reason)
+
+    @command(risk="high", operator_only=True, role="other")
+    def clear_stop(self) -> None:
+        """Release the hold stop set."""
+        self._stop_reason = ""
+        stop_latch.save(self._latch_name(), "")
+
+    def _latch_name(self) -> str | None:
+        return getattr(self, "_device_name", None)
 
     @command(dtype_out=str, risk="low", role="setting.read")
     def get_available_dispersions(self) -> str:

@@ -21,6 +21,7 @@ from fastmcp.tools import tool
 from tango import DeviceProxy
 
 from asyncroscopy.core.names import RUNNING_JOB_STATES, tool_name
+from asyncroscopy.mcp.components.permissions import HeldCall
 from asyncroscopy.mcp.interceptors import Call, Interceptor, describe_error
 
 if TYPE_CHECKING:
@@ -236,6 +237,9 @@ class Jobs:
         reservation_id = summary["reservation_id"]
         try:
             started = json.loads(tools["start"]({"reservation_id": reservation_id}))
+        except HeldCall:
+            self._release_unless_resumed(device, summary)
+            raise
         except Exception as exc:
             note = self._release_unless_resumed(device, summary)
             raise ToolError(f"{device} did not start ({describe_error(exc)}); {note}. Plan: {json.dumps(summary, default=str)[:1500]}") from exc

@@ -107,9 +107,9 @@ def test_a_nan_axis_is_checked_against_the_limits_where_it_is():
     stage = FakeStageProxy(client)
     stage.position = [0.0, 0.0, 3e-4, 0.0, 0.0]
     with pytest.raises(ValueError, match="pole piece"):  # z stays at 3e-4 m, too far from eucentric for 20 deg
-        stage.position = [0.0, 0.0, math.nan, 20.0, math.nan]
-    with pytest.raises(ValueError, match="NaN for an axis"):
-        stage.position = [math.inf, 0.0, 0.0, 0.0, 0.0]
+        stage.move_axes(json.dumps({"position": [0.0, 0.0, None, 20.0, None]}))
+    with pytest.raises(tango.DevFailed):  # Tango refuses NaN or inf in an attribute write, so NaN never goes that way
+        stage.position = [0.0, 0.0, math.nan, 0.0, 0.0]
 
 
 # 3: the scan-to-stage transform
@@ -119,8 +119,8 @@ def test_place_beam_at_and_aim_image_shift_follow_the_scan_rotation(autoscript):
     stage = [float(v) for v in EM.get_stage(device)]
     fraction = EM.place_beam_at(device, [stage[0] + 5e-8, stage[1]])  # +x on the stage is -y in a scan turned by +90 deg
     assert fraction == pytest.approx([0.5, 0.25])
-    shift = EM.aim_image_shift(device, [stage[0], stage[1] + 1e-7])
-    assert shift == pytest.approx([1e-7, 0.0], abs=1e-15)
+    shift = EM.aim_image_shift(device, [stage[0], stage[1] + 1e-7])  # the scan rotation turns the raster, not the shift
+    assert shift == pytest.approx([0.0, 1e-7], abs=1e-15)
     parameters = json.loads(EM.get_parameters(device))
     assert parameters["scan_to_stage_source"] == "scan_rotation"
     assert np.asarray(parameters["scan_to_stage"]) == pytest.approx(np.array([[0.0, -1.0], [1.0, 0.0]]), abs=1e-12)
@@ -150,7 +150,7 @@ def test_the_ledger_places_a_spot_with_the_recorded_transform():
              "beam_position": [0.75, 0.5], "real_time_s": 1.0}
     assert np.mean(exposure_of(attrs)["box_m"][:2]) == pytest.approx(2.5e-7)
     turned = exposure_of({**attrs, "scan_to_stage": [[0.0, -1.0], [1.0, 0.0]], "image_shift_m": [1e-7, 0.0]})
-    assert np.mean(turned["box_m"][:2]) == pytest.approx(0.0, abs=1e-15) and np.mean(turned["box_m"][2:]) == pytest.approx(2.5e-7 + 1e-7)
+    assert np.mean(turned["box_m"][:2]) == pytest.approx(1e-7) and np.mean(turned["box_m"][2:]) == pytest.approx(2.5e-7)  # the shift is not turned
 
 
 # 4: the latched stop
@@ -275,3 +275,110 @@ def test_the_stage_call_timeout_is_the_devices_own(autoscript):
     device, _ = autoscript
     device.stage_timeout_seconds = 240.0
     assert device.read_stage_call_timeout_s() == pytest.approx(240.0)
+
+
+# follow-ups from the review of these fixes
+def test_a_measured_image_shift_to_stage_is_separate_from_the_scan(autoscript):
+    device, client = autoscript
+    client.optics._state["scan_rotation"] = math.pi / 2
+    device.image_shift_to_stage = json.dumps([[-1.0, 0.0], [0.0, 1.0]])  # this column's x deflector runs along -x
+    stage = [float(v) for v in EM.get_stage(device)]
+    assert EM.aim_image_shift(device, [stage[0] + 1e-7, stage[1]]) == pytest.approx([-1e-7, 0.0], abs=1e-15)
+    parameters = json.loads(EM.get_parameters(device))
+    assert parameters["image_shift_to_stage_source"] == "calibrated" and parameters["scan_to_stage_source"] == "scan_rotation"
+
+
+@pytest.mark.parametrize("command, args", [("auto_focus", ()), ("run_stem_auto_focus", ("{}",)), ("acquire_camera_image", ())])
+def test_the_latch_refuses_every_command_that_exposes_the_sample(autoscript, command, args):
+    from asyncroscopy.instruments.scanning_beam import exposing_commands
+
+    device, client = autoscript
+    assert {"auto_focus", "run_stem_auto_focus", "run_beam_tilt_auto_focus", "unblank_beam", "acquire_scanned_image"} <= exposing_commands(type(device))
+    assert not {"blank_beam", "set_defocus", "get_parameters", "move_stage"} & exposing_commands(type(device))
+    EM.stop_beam(device)
+    calls = len(client.calls)
+    with pytest.raises(StopLatched):
+        getattr(EM, command)(device, *args)
+    assert not [c for c in client.calls[calls:] if c["path"].startswith(("auto_functions", "acquisition"))]
+
+
+def test_the_eels_detector_has_its_own_latch(monkeypatch, tmp_path):
+    from asyncroscopy.instruments.electron_microscope.detectors.eels import EELSBase
+    from asyncroscopy.instruments.common.stop_latch import STOP_DIR_ENV
+
+    monkeypatch.setenv(STOP_DIR_ENV, str(tmp_path))
+    taken = []
+    eels = SimpleNamespace(_device_name="asyncroscopy/eels/test", _acquire_eels_spectrum=lambda: taken.append(1) or "key")
+    eels._latch_name = lambda: EELSBase._latch_name(eels)
+    EELSBase.stop(eels)
+    with pytest.raises(StopLatched):
+        EELSBase.acquire_eels_spectrum(eels)
+    assert taken == [] and (tmp_path / "asyncroscopy_eels_test.json").exists()
+    EELSBase.clear_stop(eels)
+    assert EELSBase.acquire_eels_spectrum(eels) == "key"
+
+
+def test_the_latch_survives_a_restart(autoscript, monkeypatch, tmp_path):
+    from asyncroscopy.instruments.common.stop_latch import STOP_DIR_ENV
+
+    monkeypatch.setenv(STOP_DIR_ENV, str(tmp_path))
+    device, client = autoscript
+    device.instrument_id = "asyncroscopy/instrument/restart"
+    EM.stop_beam(device)
+    restarted = autoscript_device(client, tmp_path)
+    restarted.instrument_id = device.instrument_id
+    ScanningBeamInstrument._init_device_attributes(restarted)
+    assert restarted.read_stop_latched()
+    EM.clear_stop(restarted)
+    assert not (tmp_path / "asyncroscopy_instrument_restart.json").exists()
+
+
+def test_a_discarded_frame_is_still_in_the_ledger(autoscript, ledger):
+    device, client = autoscript
+    acquire = client.acquisition.acquire_stem_images_advanced
+
+    def blanked_part_way(settings):
+        EM.blank_beam(device)
+        return acquire(settings)
+
+    object.__setattr__(client.acquisition, "acquire_stem_images_advanced", blanked_part_way)
+    with pytest.raises(StopLatched):
+        EM.acquire_scanned_image(device, ["haadf"])
+    (entry,) = entries(ledger)
+    assert entry["kind"] == "frame" and "discarded" in entry["discarded"]
+
+
+def test_a_discarded_vendor_file_is_quarantined_not_deleted(autoscript, ledger, tmp_path):
+    device, client = autoscript
+    vendor = tmp_path / "spectrum_image_eds.emd"
+    vendor.write_bytes(b"emd")
+    attrs = device.scan_frame_attrs(4, 1e-3, [0.0, 0.0, 1.0, 1.0])
+    with device.beam_watch("acquire_spectrum_image"):
+        EM.blank_beam(device)  # an e-stop while the vendor wrote its file
+        with pytest.raises(StopLatched):
+            data_writer.record_vendor_file(device, vendor, attrs)
+    kept = tmp_path / "discarded" / vendor.name
+    assert not vendor.exists() and kept.read_bytes() == b"emd"
+    (entry,) = entries(ledger)
+    assert entry["key"] == str(kept) and entry["discarded"]
+
+
+def test_a_stale_reading_says_how_old_it_is(autoscript):
+    device, client = autoscript
+    device._read_cache = {"beam_current": ({"pa": 40.0, "source": "measured", "age_s": 10.0}, 0.0)}
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with device._command_lock:
+            held.set()
+            release.wait(5)
+
+    worker = threading.Thread(target=hold)
+    worker.start()
+    try:
+        assert held.wait(5)
+        reading = device._beam_current_read()
+        assert reading["stale_s"] > 0 and reading["age_s"] > 10.0 and reading["source"] == "measured"
+    finally:
+        release.set()
+        worker.join(5)

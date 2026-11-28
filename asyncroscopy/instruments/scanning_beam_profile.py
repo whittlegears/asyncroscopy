@@ -66,31 +66,30 @@ class ScanningBeamProfile(InstrumentProfile):
         """How far the instrument lets the image move without the stage (its max_image_shift)."""
         return float(self.instrument().read_attribute("image_shift_limit_m").value)
 
-    def scan_to_stage(self, job: dict) -> np.ndarray:
-        """The instrument's scan-to-stage transform (get_parameters scan_to_stage), read once per job and kept with it,
-        so a shift it sets and the shift it puts back use the same one. Refused when the instrument does not know it."""
-        if job.get("scan_to_stage") is None:
+    def shift_to_stage(self, job: dict) -> np.ndarray:
+        """The instrument's image-shift-to-stage transform (get_parameters image_shift_to_stage), read once per job and
+        kept with it, so a shift it sets and the shift it puts back use the same one."""
+        if job.get("image_shift_to_stage") is None:
             parameters, failure = self._parameters()
-            matrix = parameters.get("scan_to_stage") if "scan_to_stage" in parameters else np.eye(2).tolist()
-            if matrix is None:
-                raise ValueError(f"the image shift cannot be placed on the stage: {parameters.get('scan_to_stage_reason') or failure}")
-            job["scan_to_stage"] = {"matrix": [[float(v) for v in row] for row in matrix], "source": parameters.get("scan_to_stage_source", "assumed")}
-        return np.asarray(job["scan_to_stage"]["matrix"], dtype=np.float64)
+            matrix = parameters.get("image_shift_to_stage") or np.eye(2).tolist()
+            job["image_shift_to_stage"] = {"matrix": [[float(v) for v in row] for row in matrix],
+                                           "source": parameters.get("image_shift_to_stage_source", "assumed")}
+        return np.asarray(job["image_shift_to_stage"]["matrix"], dtype=np.float64)
 
     def check_tracking(self, p: dict) -> None:
-        """Live drift tracking on a real instrument needs a measured scan_to_stage: a transform only seeded from the
-        scan rotation has not had its axes and signs checked, and a wrong one adds to the drift instead of cancelling it."""
+        """Live drift tracking on a real instrument needs a measured image_shift_to_stage: with the identity only
+        assumed, a shift whose axes or signs differ from the stage's adds to the drift instead of cancelling it."""
         if self.ctx.settings.simulated:
             return
         parameters, failure = self._parameters()
-        source = parameters.get("scan_to_stage_source")
+        source = parameters.get("image_shift_to_stage_source")
         if source != "calibrated":
-            why = parameters.get("scan_to_stage_reason") or failure or f"the transform is only {source or 'unknown'}"
-            raise ValueError(f"live drift tracking on this instrument needs its measured scan_to_stage property ({why}); "
+            why = failure or f"the transform is {source or 'not reported'}"
+            raise ValueError(f"live drift tracking on this instrument needs its measured image_shift_to_stage property ({why}); "
                              "measure it and set it, or resend the plan without drift.track")
 
     def shift_on_stage(self, job: dict, raw: list[float]) -> list[float]:
-        return (self.scan_to_stage(job) @ np.asarray([float(raw[0]), float(raw[1])])).tolist()
+        return (self.shift_to_stage(job) @ np.asarray([float(raw[0]), float(raw[1])])).tolist()
 
     def get_image_shift(self, job: dict) -> list[float]:
         """The image shift as it moves the field on the stage [x, y] (m)."""
@@ -98,7 +97,7 @@ class ScanningBeamProfile(InstrumentProfile):
 
     def set_image_shift(self, job: dict, xy: list[float]) -> None:
         """Move the field by ``xy`` on the stage (m): the instrument's shift that gives it."""
-        raw = np.linalg.solve(self.scan_to_stage(job), np.asarray([float(xy[0]), float(xy[1])]))
+        raw = np.linalg.solve(self.shift_to_stage(job), np.asarray([float(xy[0]), float(xy[1])]))
         self.instrument().set_image_shift([float(raw[0]), float(raw[1])])
 
     def example_plan(self, request: str) -> dict | None:

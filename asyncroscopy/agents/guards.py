@@ -43,6 +43,7 @@ from langchain_core.tools import BaseTool
 from langgraph.types import Command
 
 from asyncroscopy.core.names import ACTIVE_JOB_STATES, DATA_KEY_IN_TEXT
+from asyncroscopy.agents.catalog import ToolCatalog
 from asyncroscopy.agents.goals import MAP_KEY, content_text
 from asyncroscopy.mcp.agent_tools import CALL_TOOL, called_tool, calls_in
 
@@ -215,12 +216,15 @@ ALREADY_DONE = ("This exact plan already ran in this request and finished (job {
 
 
 class CallToolMiddleware(AgentMiddleware):
-    """Runs a call_tool call as the tool it names, when that tool is one of the endpoint's: every middleware after it, the
-    run's ledger and the server see the real tool and its arguments, never call_tool. Built first by build_middleware."""
+    """Runs a call_tool call as the tool it names, when the endpoint's call_tool would run that tool for this caller
+    (endpoint_info's call_tool_reaches, in ``catalog``): every middleware after it, the run's ledger and the server see
+    the real tool and its arguments. Any other call_tool call goes to the endpoint as it is, which refuses what it must.
+    Built first by build_middleware."""
 
-    def __init__(self, tools: Iterable[BaseTool] = ()) -> None:
+    def __init__(self, tools: Iterable[BaseTool] = (), catalog: ToolCatalog | None = None) -> None:
         super().__init__()
-        self.tools = {getattr(t, "name", ""): t for t in tools}
+        reaches = catalog.call_tool_reaches if catalog is not None else frozenset()
+        self.tools = {t.name: t for t in tools if getattr(t, "name", "") in reaches}
 
     def _unwrapped(self, request: ToolCallRequest) -> ToolCallRequest:
         call = request.tool_call

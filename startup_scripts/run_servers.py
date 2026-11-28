@@ -532,15 +532,23 @@ def build_devices(config: Config) -> list[DeviceConfig]:
     ]
 
 
-def stop_dependencies(devices: list[DeviceConfig], database: bool) -> dict[str, tuple[str, ...]]:
-    """For each device, the processes it needs while it stops: the devices its own properties name by address (a
-    Mapper's microscope_device_address names the instrument), and the Tango database. ProcessManager.shutdown_all
-    stops a device before what it needs."""
+def stop_dependencies(devices: list[DeviceConfig], database: bool, given: dict[str, dict[str, list[str]]] | None = None) -> dict[str, tuple[str, ...]]:
+    """For each device, the processes it needs while it stops: the devices its properties name by address (a Mapper's
+    microscope_device_address names the instrument), and the Tango database. ProcessManager.shutdown_all stops a
+    device before what it needs. ``given`` adds properties a device is registered with beyond its own config entry
+    (the instrument's, from instrument_properties); an address the launcher hands every device is dropped where the
+    device it names itself names this one, since that one drives it (the Mapper drives the instrument, not the reverse)."""
     names = {device.device_name: device.key for device in devices}
+    given = given or {}
+
+    def named(properties: dict[str, list[str]], key: str) -> set[str]:
+        return {names[value] for values in properties.values() for value in values if value in names and names[value] != key}
+
+    own = {device.key: named(device.properties, device.key) for device in devices}
     needs = {}
     for device in devices:
-        named = {names[value] for values in device.properties.values() for value in values if value in names and names[value] != device.key}
-        needs[device.key] = tuple(sorted(named)) + (("database",) if database else ())
+        extra = {other for other in named(given.get(device.key, {}), device.key) if device.key not in own.get(other, set())}
+        needs[device.key] = tuple(sorted(own[device.key] | extra)) + (("database",) if database else ())
     return needs
 
 
@@ -1291,7 +1299,7 @@ def main(argv: list[str] | None = None) -> int:
 
             print_section(4, total_steps, "Starting device servers")
             started = {}
-            needs = stop_dependencies(devices, database=start_database)
+            needs = stop_dependencies(devices, database=start_database, given={"instrument": registered_instrument_properties})
             for device in regular_devices:
                 process = manager.start_process(
                     key=device.key, 

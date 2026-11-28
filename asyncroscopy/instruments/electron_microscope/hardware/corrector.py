@@ -23,6 +23,7 @@ import tango
 from tango import AttrWriteType, DevState, DevString, DevVarDoubleStringArray
 from tango.server import Device, attribute
 
+from asyncroscopy.instruments.common import stop_latch
 from asyncroscopy.utils.commands import action_hints_attribute, command
 
 # The number of components of each aberration a corrector reports, in CEOS naming. Round ones have one and the rest have two.
@@ -62,6 +63,8 @@ class CORRECTOR(Device):
         Device.init_device(self)
         self.set_state(DevState.INIT)
         self._last_status = "Initialising"
+        self._device_name = self.get_name()
+        self._stop_reason = stop_latch.load(self._device_name)
         self._connect_backend()
 
     def read_status_message(self) -> str:
@@ -73,6 +76,7 @@ class CORRECTOR(Device):
 
     @command(dtype_in=str, dtype_out=DevString, risk="high", role="acquire.other")
     def acquire_tableau(self, args: str) -> str:
+        self._refuse_if_stopped("acquire_tableau")
         parts = args.strip().split()
         if len(parts) != 2:
             raise ValueError("acquire_tableau expects '<type> <angle>'")
@@ -81,10 +85,12 @@ class CORRECTOR(Device):
 
     @command(dtype_out=DevString, risk="high", role="other")
     def measure_c1a1(self) -> str:
+        self._refuse_if_stopped("measure_c1a1")
         return self._measure_c1a1()
 
     @command(dtype_in=str, dtype_out=DevString, risk="high", role="other")
     def correct_aberration(self, args: str) -> str:
+        self._refuse_if_stopped("correct_aberration")
         parts = args.strip().split()
         if len(parts) < 2:
             raise ValueError("correct_aberration expects '<name> <value> [value]' ")
@@ -95,6 +101,7 @@ class CORRECTOR(Device):
     @command(dtype_out=DevString, doc_out='JSON {"C1": [c1], "A1": [a1_x, a1_y]}, in metres.', risk="high", role="other")
     def measure_aberrations(self) -> str:
         """Measure the first-order aberrations (C1 and A1), in metres, in one fixed schema whatever the backend."""
+        self._refuse_if_stopped("measure_aberrations")
         measured = self._measure_aberrations()
         try:
             return json.dumps({name: check_values(name, measured[name]) for name in FIRST_ORDER})
@@ -105,10 +112,28 @@ class CORRECTOR(Device):
     @command(dtype_in=DevVarDoubleStringArray, doc_in="([values in metres], [aberration name]), e.g. ([2e-9], ['C1']).", risk="high", role="other")
     def correct(self, request: tuple[list[float], list[str]]) -> None:
         """Correct one aberration by the values given: the corrector subtracts them from the aberration."""
+        self._refuse_if_stopped("correct")
         values, names = request
         if len(names) != 1:
             raise ValueError(f"correct takes one aberration name, got {list(names)!r}")
         self._correct(str(names[0]), check_values(str(names[0]), list(values)))
+
+    @command(risk="low", role="safe_stop", stop=True)
+    def stop(self) -> None:
+        """Hold the corrector stopped: tableaux, measurements and corrections are refused until clear_stop, and a
+        restart keeps the hold. The e-stop calls it with every other device's stop."""
+        self._stop_reason = stop_latch.stopped_reason()
+        stop_latch.save(getattr(self, "_device_name", None), self._stop_reason)
+
+    @command(risk="high", operator_only=True, role="other")
+    def clear_stop(self) -> None:
+        """Release the hold stop set."""
+        self._stop_reason = ""
+        stop_latch.save(getattr(self, "_device_name", None), "")
+
+    def _refuse_if_stopped(self, what: str) -> None:
+        if getattr(self, "_stop_reason", ""):
+            raise stop_latch.StopLatched(f"{what} refused: the corrector was stopped ({self._stop_reason}); call clear_stop when it is safe to go on")
 
     @command(risk="high", role="other")
     def reconnect(self) -> None:

@@ -89,6 +89,9 @@ def test_run_servers_stops_a_device_before_the_devices_it_names(tmp_path):
     needs = run_servers.stop_dependencies(devices, database=True)
     assert {"instrument", "scan", "stage", "data"} <= set(needs["mapper"]) and "database" in needs["mapper"]
     assert needs["instrument"] == ("database",)
+    given = run_servers.stop_dependencies(devices, database=True, given={"instrument": run_servers.instrument_properties(config)})
+    assert {"scan", "stage", "data"} <= set(given["instrument"]) and "mapper" not in given["instrument"]  # the Mapper drives it
+    assert "instrument" in given["mapper"]
     mapper = next(d for d in devices if d.key == "mapper")
     scan = next(d for d in devices if d.key == "scan")
     assert run_servers.stop_timeout(mapper, needs, 5.0) == pytest.approx(WORKER_STOP_S + 5.0)

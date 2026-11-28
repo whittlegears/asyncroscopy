@@ -40,8 +40,14 @@ def refusal(text: str, structured: dict[str, Any]) -> ToolResult:
     return ToolResult(content=[TextContent(type="text", text=text)], structured_content=structured, is_error=True)
 
 
-class HeldCall(Exception):
-    """A device tool reached without the gate (a native running it inside its own call) that a person must decide."""
+def _fixed(entries: dict[str, dict[str, Any] | None]) -> bool:
+    """Whether every tool of a call always runs (or is not offered here, so the call itself refuses it)."""
+    return all(e is None or e["fixed"] for e in entries.values())
+
+
+class HeldCall(ToolError):
+    """A device tool reached without the gate (a native running it inside its own call) that a person must decide. A
+    ToolError, so FastMCP raises it to the gate unchanged and the gate answers with the held call itself."""
 
     def __init__(self, result: ToolResult) -> None:
         super().__init__(result.content[0].text if result.content else "held for a person")
@@ -54,9 +60,11 @@ class Gate(Middleware):
 
     async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext) -> Any:
         name, arguments = called_tool(context.message.name, context.message.arguments)
-        held, decided = await asyncio.to_thread(self.owner.decide, name, arguments)
-        if held is not None:
-            return held
+        decided = self.owner.always_runs(name, arguments)
+        if decided is None:
+            held, decided = await asyncio.to_thread(self.owner.decide, name, arguments)
+            if held is not None:
+                return held
         token = cleared.set(decided)
         try:
             return await call_next(context)
@@ -111,7 +119,7 @@ class Permissions:
         description = ((registered.description if registered is not None else "") or "").strip()
         device_command = not t.native and t.dev_class is not None and t.command is not None
         return {"acts": t.acts, "risk": t.risk, "description": description.splitlines()[0][:300] if description else "",
-                "needs_approval": device_command and listed_in(self.needs_approval, t.dev_class, t.command, t.acts, t.risk),
+                "needs_approval": device_command and listed_in(self.needs_approval, t.dev_class, t.command, t.acts, t.held_risk),
                 "never": device_command and hard_blocked(t.dev_class, t.command),
                 "fixed": name in always_run or t.stop or t.action_role in STOP_ROLES}
 
@@ -148,16 +156,26 @@ class Permissions:
         """None when the call may run now, else the refusal or the held call to return in its place."""
         return self.decide(name, arguments)[0]
 
+    def _entries(self, name: str, arguments: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        names = [name, *self.driven(name, arguments)]
+        return {n: self.entry(n) if n in self.server.descriptors and n in self.server.registered else None for n in names}
+
+    def always_runs(self, name: str, arguments: dict[str, Any]) -> frozenset[str] | None:
+        """The tools decided, when the call always runs (the stops, stop_all, the contract tools, a tool not offered
+        here) and so needs neither the permissions file nor a worker thread; None when the file must be read."""
+        entries = self._entries(name, arguments)
+        return frozenset(entries) if _fixed(entries) else None
+
     def decide(self, name: str, arguments: dict[str, Any]) -> tuple[ToolResult | None, frozenset[str]]:
         """(``check``'s answer, the tools now decided for this call).
 
         A native tool that runs device tools needs what the strictest of them needs, so run_job is held when its
         job device's start is. A tool that always runs (the stops, stop_all) never waits on the permissions file."""
-        names = [name, *self.driven(name, arguments)]
-        decided = frozenset(names)
-        entries = {n: self.entry(n) for n in names if n in self.server.descriptors and n in self.server.registered}
-        if all(e["fixed"] for e in entries.values()):
+        found = self._entries(name, arguments)
+        decided = frozenset(found)
+        if _fixed(found):
             return None, decided
+        entries = {n: e for n, e in found.items() if e is not None}
         try:
             settings = self.store.settings()
         except (OSError, ValueError) as exc:
