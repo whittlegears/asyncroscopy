@@ -482,3 +482,15 @@ def test_a_strongest_peak_shared_with_an_element_left_out_is_said():
     # Pt's L peaks settle a Pt M peak that also fits P: nothing to say.
     platinum = [(2050, 4972, 35.0, 0, "Pt M5-N7, P K-L2"), (9440, 3930, 34.0, 1, "Pt L3-M5"), (11070, 1845, 33.0, 2, "Pt L2-M4")]
     assert eds.overlap_note(platinum, eds.likely_elements(platinum)) == ""
+
+
+def test_the_27_nov_titan_peaks_keep_ti():
+    """The peaks the Titan read on 2026-11-27: Ti and Ba tie on the 4.5 keV peak, and the O peak has the larger sigma."""
+    rows = [(4505, 599.7, 34.89, 0, "Ti K-L2, Ti K-L3, Ba L3-M5"), (505, 314.2, 35.88, 1, "O K-L2, O K-L3"),
+            (8030, 121.2, 20.37, 2, "Cu K-L2, Cu K-L3"), (2140, 119.7, 19.54, 3, "Au M5-N7, Au M5-N6"),
+            (9700, 79.81, 18.02, 4, "Au L3-M5, Au L3-M4"), (11480, 29.97, 7.934, 5, "Au L2-M4")]
+    likely = eds.likely_elements(rows)
+    assert "Ti" in likely and "Ba" in likely
+    # Ranked without the tie rule, Ti is left out, and the note names it.
+    without_ti = ", ".join(p for p in likely.split(", ") if not p.startswith("Ti "))
+    assert "also fits Ti" in eds.overlap_note(rows, without_ti)

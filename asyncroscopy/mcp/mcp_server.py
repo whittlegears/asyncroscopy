@@ -28,7 +28,7 @@ from fastmcp.server.server import Transport
 from fastmcp.tools import Tool, tool
 from mcp.types import ToolAnnotations
 from pydantic import Field
-from tango import CmdArgType, CommandInfo, Database, DeviceProxy, DispLevel
+from tango import CmdArgType, CommandInfo, Database, DeviceProxy, DevState, DispLevel
 from tango.utils import TO_TANGO_TYPE, is_array_type, is_bool_type, is_float_type, is_int_type, is_scalar_type, is_str_type
 
 from asyncroscopy import settings
@@ -453,6 +453,8 @@ class MCPServer:
     @staticmethod
     def _normalize_command_result(out_type: CmdArgType, result: Any) -> Any:
         """Convert Tango command output into JSON-safe data for MCP transport."""
+        if out_type == CmdArgType.DevState:
+            return str(DevState(int(result)))  # "ON", not 0: a model reads the bare number as nothing
         result = numpy_to_python(result)  # numpy types, nested too, as plain Python
         if out_type != CmdArgType.DevEncoded or not isinstance(result, tuple) or len(result) != 2:
             return result

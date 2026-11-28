@@ -38,7 +38,6 @@ DETECTOR_ADDRESSES = {
     "corrector": "corrector_device_address",
 }
 # The defaults of the limit properties are what the base enforces when a deployment sets none.
-SPECTRUM_DETECTORS = ("eds", "eels")
 DEFAULT_MAX_DEFOCUS = 1e-5
 DEFAULT_MAX_DIFFRACTION_SHIFT = 1e-2  # rad; a conservative software limit, not a vendor figure
 DEFAULT_MAX_STIGMATOR = 1e-6
@@ -123,6 +122,9 @@ class ElectronMicroscope(ScanningBeamInstrument):
     max_camera_series_bytes = device_property(dtype=int, default_value=1 << 30, doc="Largest series acquire_camera_series accepts: frames x size^2 x camera_bytes_per_pixel (bytes).")
     # The vendor API does not report a camera's bytes per pixel, so it is configured. 0 (not set): acquire_camera_series is refused.
     camera_bytes_per_pixel = device_property(dtype=int, default_value=0, doc="Bytes per pixel of one camera frame as the camera returns it; 0: not set (acquire_camera_series is refused).")
+    # The detectors whose spectra this backend acquires itself; each backend names its own. Any other spectrum detector is a
+    # device that declares acquire.spectrum in its action_hints (an EELS). A name here the backend does not acquire is saved as the wrong spectrum.
+    backend_spectrum_detectors: tuple[str, ...] = ()
     max_spectrum_image_points = device_property(dtype=int, default_value=DEFAULT_MAX_SPECTRUM_IMAGE_POINTS, doc="Largest points per side acquire_spectrum_image accepts.")
 
     stem_mode = attribute(
@@ -134,7 +136,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
 
     def _init_device_attributes(self) -> None:
         super()._init_device_attributes()
-        self._stem_mode: bool = False
+        self._stem_mode: bool | None = None  # None: the backend cannot tell
 
     def read_instrument_type(self) -> str:
         return 'TEM'
@@ -154,7 +156,17 @@ class ElectronMicroscope(ScanningBeamInstrument):
         )
 
     def read_stem_mode(self) -> bool:
+        return bool(self._is_stem())
+
+    def _is_stem(self) -> "bool | None":
+        """True in STEM mode, False in TEM mode, None when the backend cannot tell. A backend that reads the mode overrides it."""
         return self._stem_mode
+
+    def _scan_refusal(self) -> "str | None":
+        if self._is_stem() is False:
+            # A scan in TEM mode rasters a parallel beam: the frame is not a STEM image.
+            return "acquire_scanned_image runs in STEM mode only; the microscope reports TEM mode. Switch to STEM at the console; nothing was acquired"
+        return None
 
     def argument_hints(self) -> dict:
         """The base's hints, plus defocus and the screen current, at this device's limits."""
@@ -177,10 +189,13 @@ class ElectronMicroscope(ScanningBeamInstrument):
         return {"units": "rad"}
 
     def _spectrum_detector_names(self) -> list[str]:
-        """The connected detectors acquire_spectrum takes: those the backend acquires itself (SPECTRUM_DETECTORS) and
+        """The connected detectors acquire_spectrum takes: those the backend acquires itself (backend_spectrum_detectors) and
         any device that acquires its own spectrum."""
         return sorted(name for name, proxy in self._detector_proxies.items()
-                      if name in SPECTRUM_DETECTORS or self._own_spectrum_command(proxy))
+                      if name in self._backend_spectra() or self._own_spectrum_command(proxy))
+
+    def _backend_spectra(self) -> set[str]:
+        return {d.lower() for d in self.backend_spectrum_detectors}
 
     @staticmethod
     def _own_spectrum_command(proxy) -> "str | None":
@@ -211,11 +226,11 @@ class ElectronMicroscope(ScanningBeamInstrument):
         detector_name = detector_name.lower().strip()
         proxy = self._detector_proxies.get(detector_name)
         own = self._own_spectrum_command(proxy) if proxy is not None else None
-        if proxy is None or (own is None and detector_name not in SPECTRUM_DETECTORS):
+        if proxy is None or (own is None and detector_name not in self._backend_spectra()):
             tango.Except.throw_exception(
                 'UnknownDetector',
                 f"No spectrum detector named '{detector_name}'. Spectrum detectors here: {self._spectrum_detector_names()}. "
-                "For a scanned image (haadf, bf, adf, se) use acquire_scanned_image.",
+                "For a scanned image use acquire_scanned_image; get_detectors lists every detector.",
                 'acquire_spectrum()',
             )
         if own is not None:

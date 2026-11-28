@@ -80,6 +80,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
     Detector-specific settings (dwell time, resolution) are stored in
     dedicated detector devices and read via DeviceProxy at acquisition time.
     """
+    backend_spectrum_detectors = ("eds",)  # analysis.eds.acquire_spectrum, the Super-X
 
     # ------------------------------------------------------------------
     # Device properties — configure in Tango DB per deployment
@@ -288,10 +289,6 @@ class AutoScriptMicroscope(ElectronMicroscope):
         """
         Call AutoScript scanned image acquisition, save it, and return its DATA/Tiled key.
         """
-        if not self._is_stem():
-            # A scan in TEM mode rasters a parallel beam: the frame is not a STEM image, and the mode reading is wrong if it looks like one.
-            raise ValueError(f"acquire_scanned_image runs in STEM mode only; the microscope reports optical mode "
-                             f"{self._microscope.optics.optical_mode}. Switch to STEM at the console; nothing was acquired")
         detector_list = [d.upper() for d in detector_list]
         offered = [str(d) for d in self._microscope.detectors.scanning_detectors]
         unknown = [d for d in detector_list if d not in offered]
@@ -497,9 +494,12 @@ class AutoScriptMicroscope(ElectronMicroscope):
         """
         self._client("place_beam").optics.paused_scan_beam_position = [float(position[0]), float(position[1])]
 
-    def _is_stem(self) -> bool:
-        """True in STEM mode. AutoScript's OpticalMode.STEM is "Stem"; compare without case, in one place."""
-        return str(self._microscope.optics.optical_mode).lower() == "stem"
+    def _is_stem(self) -> "bool | None":
+        """True in STEM mode. AutoScript's OpticalMode.STEM is "Stem"; compare without case, in one place. None in testing
+        mode, which has no client by design; otherwise NotConnected without one."""
+        if self._microscope is None and getattr(self, "testing_mode_bool", False):
+            return None
+        return str(self._client("read the optical mode").optics.optical_mode).lower() == "stem"
 
     def _is_diffraction(self) -> bool:
         """True when the projector is in diffraction (ProjectorMode.DIFFRACTION, "Diffraction")."""

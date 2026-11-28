@@ -188,9 +188,10 @@ def note_elements(note: str) -> set[str]:
     return {c.strip().split(" ")[0] for c in note.split(",") if c.strip()}
 
 
-def likely_elements(rows: list[tuple], share: float = 0.25) -> str:
+def likely_elements(rows: list[tuple], share: float = 0.25, most: int = 4) -> str:
     """The fewest elements that explain the peaks, as the share of the peak signal (summed sigma) each explains:
-    "Au 85%, Pt 7%", kept while an element explains at least ``share`` of what the best one does.
+    "Au 85%, Pt 7%", kept while an element explains at least ``share`` of what the best one does, at most ``most`` of
+    them; elements tied with the last one kept are kept too (Ti tied with Ba was cut by name order, 2026-11-27).
 
     The element explaining the most of what is left takes its peaks, then the next; elements tied on the same peaks
     share them. Every element that could make a peak once got all of it: a Pd particle's weaker L lines read as Cd and
@@ -216,18 +217,20 @@ def likely_elements(rows: list[tuple], share: float = 0.25) -> str:
         return ""
     total = sum(float(r[2]) for r in rows) or 1.0
     top = max(score.values())
-    ranked = sorted((e for e in score if score[e] >= share * top), key=lambda e: (-score[e], e))[:4]
+    ranked = sorted((e for e in score if score[e] >= share * top), key=lambda e: (-score[e], e))
+    ranked = [e for e in ranked if score[e] >= score[ranked[min(most, len(ranked)) - 1]] * (1 - 1e-9)]
     return ", ".join(f"{e} {100.0 * score[e] / total:.0f}%" for e in ranked)
 
 
 def overlap_note(rows: list[tuple], likely: str) -> str:
     """When the strongest peak also fits an element the ranking left out, and the element that took it has little else to
     show for itself, say so: the ranking gives a shared peak to one element, and a Ti K-alpha read as Ba L-alpha dropped
-    Ti from the list although it was the strongest peak (2026-11-27)."""
+    Ti from the list although it was the strongest peak (2026-11-27). Strongest is by net counts, the order the reading
+    lists the peaks in: by sigma, the 27 Nov O peak came first and the note said nothing."""
     named = [r for r in rows if note_elements(r[4])]
     if not named:
         return ""
-    strongest = max(named, key=lambda r: float(r[2]))
+    strongest = max(named, key=lambda r: float(r[1]))
     ranked = {part.split(" ")[0] for part in likely.split(", ") if part}
     others = sorted(note_elements(strongest[4]) - ranked)
     claimed = note_elements(strongest[4]) & ranked
@@ -235,8 +238,8 @@ def overlap_note(rows: list[tuple], likely: str) -> str:
         return ""
     # Only when the ranked element rests on this peak: its other peaks together are weaker than this one. A Pt
     # spectrum's M peak also fits P, but Pt's L peaks settle it.
-    elsewhere = {e: sum(float(r[2]) for r in named if r is not strongest and e in note_elements(r[4])) for e in claimed}
-    if all(v >= float(strongest[2]) for v in elsewhere.values()):
+    elsewhere = {e: sum(float(r[1]) for r in named if r is not strongest and e in note_elements(r[4])) for e in claimed}
+    if all(v >= float(strongest[1]) for v in elsewhere.values()):
         return ""
     return (f"the strongest peak ({float(strongest[0]) / 1000:.2f} keV) also fits {', '.join(others)}: "
             "these lines overlap, so the peaks alone cannot tell them apart")

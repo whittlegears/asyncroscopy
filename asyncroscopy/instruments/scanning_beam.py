@@ -318,6 +318,9 @@ class ScanningBeamInstrument(Instrument):
         # MCP bridge send an empty list when no detector is named.
         if not detector_list:
             detector_list = [str(self.default_scan_detector)]
+        refusal = self._scan_refusal()
+        if refusal:
+            raise ValueError(refusal)
         scan = self._detector_proxies.get('scan')
         region = list(check_scan(scan.imsize, scan.dwell_time, list(scan.scan_region)))  # a bad scan is refused before it reaches the instrument
         return self._acquire_scanned_image(scan.imsize, scan.dwell_time, detector_list, region, scan.output_format)
@@ -447,6 +450,10 @@ class ScanningBeamInstrument(Instrument):
 
     # What a backend implements
     @abstractmethod
+    def _scan_refusal(self) -> "str | None":
+        """Why a scan cannot run in the instrument's present state, in words; None when it can."""
+        return None
+
     def _acquire_scanned_image(self, imsize: int, dwell_time: float, detector_list: list[str], scan_region: list[float], output_format: str = '.h5') -> str:
         """Vendor-specific scanned image acquisition implementation."""
         raise NotImplementedError(f"{type(self).__name__} does not implement _acquire_scanned_image; this vendor backend is missing the override")

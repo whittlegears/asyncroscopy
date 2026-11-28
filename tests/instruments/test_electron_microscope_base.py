@@ -158,8 +158,38 @@ def test_a_settings_only_device_is_not_a_spectrum_detector(autoscript):
 def test_a_scanned_image_is_refused_in_tem_mode(autoscript):
     device, client = autoscript
     client.optics.optical_mode = "Tem"
+    assert not device.read_stem_mode()
     with pytest.raises(ValueError, match="STEM mode only"):
-        device._acquire_scanned_image(64, 1e-6, ["haadf"])
+        device.acquire_scanned_image(["haadf"])
+    client.optics.optical_mode = "Stem"
+    assert device.read_stem_mode() and device._scan_refusal() is None
+
+
+def test_a_backend_that_cannot_tell_its_mode_still_scans():
+    """None is unknown, not TEM: a backend without a mode reading is not refused."""
+    device = jeol_device()
+    device._stem_mode = None
+    assert device._is_stem() is None and device._scan_refusal() is None
+
+
+def test_a_disconnected_autoscript_says_so_instead_of_reading_tem(autoscript):
+    device, _ = autoscript
+    device._microscope, device.testing_mode_bool = None, False
+    with pytest.raises(tango.DevFailed, match="Not connected"):
+        device.read_stem_mode()
+
+
+def test_a_spectrum_detector_the_backend_does_not_acquire_is_refused(autoscript):
+    """'eels' with an unreadable action_hints is refused, not acquired as an EDS spectrum under the name eels."""
+    device, _ = autoscript
+
+    class Unreadable:
+        def read_attribute(self, name):
+            raise tango.DevFailed()
+
+    device._detector_proxies["eels"] = Unreadable()
+    with pytest.raises(tango.DevFailed, match="No spectrum detector named 'eels'"):
+        EM.acquire_spectrum(device, "eels")
 
 
 def test_every_device_address_a_config_sets_is_connected_without_a_property_for_it(autoscript, monkeypatch):

@@ -403,6 +403,10 @@ class TestMCPSerialization:
         }
         assert isinstance(converted["tuple"], tuple)
 
+    def test_a_device_state_is_returned_by_name(self) -> None:
+        for value in (tango.DevState.FAULT, int(tango.DevState.FAULT)):
+            assert MCPServer._normalize_command_result(tango.CmdArgType.DevState, value) == "FAULT"
+
     def test_normalize_command_result_converts_numpy_non_encoded(self) -> None:
         result = np.array([1, 2, 3], dtype=np.uint16)
         normalized = MCPServer._normalize_command_result(tango.CmdArgType.DevString, result)

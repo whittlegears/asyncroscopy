@@ -34,6 +34,7 @@ DEFAULT_GROUND_TRUTH_DIR = "outputs/twin_ground_truth"
 
 class ElectronMicroscopeTwin(TwinBlanker, ElectronMicroscope):
     """A simulated electron microscope: beam (with its blanker), field of view, defocus and stage state over the support devices."""
+    backend_spectrum_detectors = ("eds",)  # the twins simulate X-ray point spectra
 
     # Device properties. Set them in the Tango database for each deployment.
 

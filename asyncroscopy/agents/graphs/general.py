@@ -38,6 +38,7 @@ Rules:
 - Never end your turn by saying what you will do next: make that tool call now. Fix a refused call and call again; stop only when the task is done or impossible.
 - Every value the user gives is theirs: if the instrument refuses it as out of range, tell the user the limit and stop; never set a different value in its place.
 - Do every step the user asked for, in order, before answering; never say a step was done unless a tool call did it.
+- Tool results from earlier turns are past readings. Read the instrument again before you state its current state.
 - When done, answer briefly: what you did, the keys of what you produced, and anything refused or left undone.{extra}"""
 
 # Keep this rule short. Small models do not search either way,
