@@ -13,7 +13,7 @@ on which, and backends implement only ``_x`` methods:
   property, reported as assumed);
 * ``stage_moving``, stage access (``get_stage``, ``move_stage``) and the instrument's ``clock_s``;
 * the support-device proxies (``_connect_detector_proxies``, from ``proxy_addresses``);
-* the SAMPLE device: ``get_dose`` asks it, and every dataset records what it says is loaded;
+* the SAMPLE device: every dataset records what it says is loaded (its own ``get_dose`` reads the dose ledger);
 * one command lock: every public command that reaches the instrument runs under it (``hardware_call``),
   except ``blank_beam``, which never waits for another command. ``_check_connected`` lets a backend refuse
   a call when it has no connection;
@@ -321,16 +321,6 @@ class ScanningBeamInstrument(Instrument):
         scan = self._detector_proxies.get('scan')
         region = list(check_scan(scan.imsize, scan.dwell_time, list(scan.scan_region)))  # a bad scan is refused before it reaches the instrument
         return self._acquire_scanned_image(scan.imsize, scan.dwell_time, detector_list, region, scan.output_format)
-
-    @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"x_m": ..., "y_m": ...} for the dose at one stage point, or {} for the exposure count only.', risk="low", role="setting.read")
-    def get_dose(self, request: str) -> str:
-        """Electron dose already put on the loaded sample, from the SAMPLE device's dose ledger: exposures counted (scanned
-        frames and parked-beam spectra), and at a stage point the exposures that covered it and their summed dose in e/A^2;
-        "not_counted" says what is not counted."""
-        sample = self._detector_proxies.get("sample")
-        if sample is None:
-            return json.dumps({"sample_load_id": None, "sample_id": None, "exposures": None, "error": "no SAMPLE device is configured for this instrument"})
-        return sample.get_dose(request)
 
     @command(dtype_in=DevVarFloatArray, dtype_out=None, doc_in=':param position: [x, y] as fractions of the current image, each from 0 to 1: x from the left edge, y from the top; '
                     '[0.5, 0.5] is the centre. Not metres and not pixels: a feature at column c, row r of a W x H image is [c / W, r / H].',

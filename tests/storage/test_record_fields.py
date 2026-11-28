@@ -90,7 +90,7 @@ def test_the_dose_ledger_adds_up_every_frame_that_covered_a_point(mapping_sample
 
     loaded = json.loads(mapping_sample_proxy.load_sample(json.dumps({"sample_id": "dose test"})))
     mapping_twin_proxy.set_timeout_millis(60_000)
-    before = json.loads(mapping_twin_proxy.get_dose(json.dumps({"x_m": 0.0, "y_m": 0.0})))
+    before = json.loads(mapping_sample_proxy.get_dose(json.dumps({"x_m": 0.0, "y_m": 0.0})))
     assert before["sample_load_id"] == loaded["sample_load_id"] and before["exposures"] == 0 and before["dose_e_per_a2"] == 0.0
     mapping_twin_proxy.unblank_beam()
     try:
@@ -103,14 +103,14 @@ def test_the_dose_ledger_adds_up_every_frame_that_covered_a_point(mapping_sample
             attrs.append(dict(h5["image"][next(iter(h5["image"]))].attrs))
     expected = sum(exposure_of(a)["dose_e_per_a2"] for a in attrs)
     centre = json.loads(attrs[0]["stage_reported_m"]) if isinstance(attrs[0]["stage_reported_m"], str) else list(attrs[0]["stage_reported_m"])
-    here = json.loads(mapping_twin_proxy.get_dose(json.dumps({"x_m": centre[0], "y_m": centre[1]})))
+    here = json.loads(mapping_sample_proxy.get_dose(json.dumps({"x_m": centre[0], "y_m": centre[1]})))
     assert here["exposures"] == 2 and here["exposures_here"] == 2 and here["dose_e_per_a2"] == pytest.approx(expected) and expected > 0
-    away = json.loads(mapping_twin_proxy.get_dose(json.dumps({"x_m": centre[0] + 1e-3, "y_m": centre[1]})))
+    away = json.loads(mapping_sample_proxy.get_dose(json.dumps({"x_m": centre[0] + 1e-3, "y_m": centre[1]})))
     assert away["exposures_here"] == 0 and "camera frames" in away["not_counted"]
     mapping_sample_proxy.load_sample(json.dumps({"sample_id": "dose test"}))  # a new load starts from nothing
-    assert json.loads(mapping_twin_proxy.get_dose("{}"))["exposures"] == 0
+    assert json.loads(mapping_sample_proxy.get_dose("{}"))["exposures"] == 0
     with pytest.raises(tango.DevFailed, match="both x_m and y_m"):
-        mapping_twin_proxy.get_dose(json.dumps({"x_m": 0.0}))
+        mapping_sample_proxy.get_dose(json.dumps({"x_m": 0.0}))
     a = attrs[0]
     assert exposure_of(a)["dose_e_per_a2"] == pytest.approx(frame_dose(float(a["beam_current_pa"]), float(a["dwell_time_s"]), float(a["fov_m"]), round(float(a["fov_m"]) / float(a["pixel_size_m"]))))
     assert exposure_of({k: v for k, v in a.items() if k != "beam_current_pa"}) is None
@@ -166,9 +166,9 @@ def test_a_spectrum_counts_its_parked_beam_over_the_spread_square(mapping_sample
     spot_x = stage[0] + 0.25 * float(attrs["fov_m"])
     expected = float(attrs["beam_current_pa"]) * 1e-12 * float(attrs["real_time_s"]) / ELECTRON_CHARGE / (SPOT_SPREAD_M / 1e-10) ** 2
     assert exposure_of(attrs)["kind"] == "spot" and expected > 0
-    here = json.loads(mapping_twin_proxy.get_dose(json.dumps({"x_m": spot_x, "y_m": stage[1]})))
+    here = json.loads(mapping_sample_proxy.get_dose(json.dumps({"x_m": spot_x, "y_m": stage[1]})))
     assert here["exposures_here"] == 1 and here["dose_e_per_a2"] == pytest.approx(expected)
-    beside = json.loads(mapping_twin_proxy.get_dose(json.dumps({"x_m": spot_x + SPOT_SPREAD_M, "y_m": stage[1]})))
+    beside = json.loads(mapping_sample_proxy.get_dose(json.dumps({"x_m": spot_x + SPOT_SPREAD_M, "y_m": stage[1]})))
     assert beside["exposures_here"] == 0
 
 

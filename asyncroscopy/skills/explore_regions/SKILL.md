@@ -7,7 +7,7 @@ envelope_schema: 1.0.0
 keywords: [interesting, regions, features, explore, closer look, higher magnification]
 requires: [score_map, Mapper*_reserve]
 acts: true
-tools: [run_job, wait_for_job, score_map, list_pois, add_poi, map_info, get_region, run_workflow, workflow_status]
+tools: [run_job, wait_for_job, score_map, list_pois, map_info, get_region, run_workflow, workflow_status]
 ---
 
 # Explore a map

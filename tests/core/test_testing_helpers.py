@@ -20,7 +20,8 @@ def test_helpers_serve_an_instrument_through_the_mcp_server(tmp_path):
     # The indent, the safe stop and the plan check all run through the server's tools.
     assert result["outcome"] == {"SimIndenter_indent": "ran", "SimIndenter_retract": "ran", "IndentGrid_reserve": "ran"}
     assert result["async_descriptions_match"]
-    assert ":param" not in result["move_doc"] and "Input Description:" in result["move_doc"]
+    # The argument's description says what it takes; the tool's description carries no Tango plumbing lines.
+    assert ":param" not in result["move_doc"] and "Input Description:" not in result["move_doc"] and "Tango" not in result["move_doc"]
     assert result["override_by_tool_name"] == "low"
     assert result["first_override_wins"] == "high"  # listed first in either form
     assert [w for w in result["risk_warnings"] if "SimIndentr.indent" in w]

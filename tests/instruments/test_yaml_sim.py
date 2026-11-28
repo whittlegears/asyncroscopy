@@ -361,7 +361,7 @@ def test_the_raman_example_runs_jobs_as_a_tango_job_device(tmp_path):
         "RamanTwinJob_reserve": "low", "RamanTwinJob_start": "high", "RamanTwinJob_abort": "low",
         "RamanTwin_laser_off": "low", "RamanTwin_move_xy": "high", "RamanTwin_set_grating": "high",
     }
-    assert '"x_m"' in outcome["move_doc"] and '"y_m"' in outcome["move_doc"]  # the MCP server offers both fields
+    assert "Tango" not in outcome["move_doc"] and "Input Type" not in outcome["move_doc"]  # the fields are in the arguments
     assert outcome["refused_without_laser"]["error"]["code"] == "plan_rejected"
     assert "needs laser_power_mw > 0" in outcome["refused_without_laser"]["error"]["message"]
     assert outcome["move_two_inputs"] == '{"stage_m": [0.0001, -0.0001]}'

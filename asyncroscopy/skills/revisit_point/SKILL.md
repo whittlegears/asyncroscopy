@@ -6,7 +6,7 @@ min_asyncroscopy: 0.1.0
 keywords: [go back, return to, revisit, back to it, point of interest, go to the point, image it again]
 requires: [run_job]
 acts: true
-tools: [run_job, wait_for_job, run_workflow, workflow_status, "*_get_fov", "*_get_sample", list_pois, view_data]
+tools: [run_job, wait_for_job, run_workflow, workflow_status, "*_get_parameters", "*_get_sample", list_pois, view_data]
 ---
 
 # Go back to a known point
