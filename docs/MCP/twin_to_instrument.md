@@ -83,7 +83,8 @@ first of `mcp_urls` followed by `workflow_instruments`, without repeats. Both se
 
 ```json
 {"role": "agent_server", "urls": {...}, "services": {"workflows": {...}},
- "workflow_instruments": ["http://127.0.0.1:8000/mcp", "http://scope-a.lab:8000/mcp"]}
+ "workflow_instruments": ["http://127.0.0.1:8000/mcp", "http://scope-a.lab:8000/mcp"],
+ "agent": {"model_provider": "ollama", "model": "gemma4:31b"}}
 ```
 
 Each stack must report its operator endpoint in its own `endpoint_info.urls.operator` (`mcp.urls.operator` in its

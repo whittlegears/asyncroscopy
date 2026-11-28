@@ -10,8 +10,10 @@ from unittest.mock import AsyncMock
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk
 
+import asyncroscopy.agents.run as agent_run
 from asyncroscopy.agents.config import AgentConfig
 from asyncroscopy.agents.goals import content_text
+from asyncroscopy.agents.profile import load_profile
 from asyncroscopy.agents.graphs.swarm import AgentSwarm, _StreamState, _on_model_end, _on_model_stream
 from asyncroscopy.mcp.agent_mcp_server import AgentMCPServer
 
@@ -115,8 +117,6 @@ def test_the_swarm_makes_its_model_under_the_configured_provider(monkeypatch):
 
 
 def test_the_named_graphs_run_on_the_swarms_provider_with_the_clients_model(monkeypatch):
-    import asyncroscopy.agents.run as agent_run
-
     server = AgentMCPServer(name="t", mcp_urls=[], model="claude-x", model_provider="anthropic", verbose=False, workflows=False)
     graphs = AsyncMock(return_value="graph")
     monkeypatch.setattr(agent_run, "run_named_graph", graphs)
@@ -136,3 +136,24 @@ def test_the_default_config_still_makes_chat_ollama_with_the_profiles_context(mo
     model = swarm._make_model(swarm.model)
     assert type(model) is ChatOllama
     assert (swarm.config.model_provider, model.model, model.num_ctx, model.reasoning) == ("ollama", "gemma4:31b", 32768, False)
+
+
+def test_endpoint_info_reports_the_agent_servers_provider_and_model_and_never_its_server():
+    server = AgentMCPServer(name="t", mcp_urls=[], model="gpt-x", model_provider="openai", base_url="http://127.0.0.1:9000/v1",
+                            verbose=False, workflows=False)
+    info = server.endpoint_info()
+    assert info["agent"] == {"model_provider": "openai", "model": "gpt-x"}
+    assert "127.0.0.1:9000" not in str(info) and "not-a-real-key" not in str(info)
+
+
+def test_endpoint_info_reports_ollama_and_the_profiles_model_by_default(monkeypatch):
+    monkeypatch.delenv("ASYNCROSCOPY_AGENT_PROFILE", raising=False)
+    server = AgentMCPServer(name="t", mcp_urls=[], verbose=False, workflows=False)
+    assert server.endpoint_info()["agent"] == {"model_provider": "ollama", "model": load_profile().model}
+
+
+def test_endpoint_info_reports_the_model_a_client_last_named(monkeypatch):
+    server = AgentMCPServer(name="t", mcp_urls=[], model="claude-x", model_provider="anthropic", verbose=False, workflows=False)
+    monkeypatch.setattr(agent_run, "run_named_graph", AsyncMock(return_value="graph"))
+    asyncio.run(server.query_agent("map it", graph="team", model="claude-y"))
+    assert server.endpoint_info()["agent"] == {"model_provider": "anthropic", "model": "claude-y"}

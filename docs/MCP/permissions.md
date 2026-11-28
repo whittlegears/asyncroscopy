@@ -140,6 +140,11 @@ The agent MCP server (`role: "agent_server"`) reports `urls` and `services.workf
 offers under its own key: `list`, `get`, `run`, `status`, `stop`, `resume`, `answer`, `list_runs`,
 `list_blocks`, `propose`. It reports only what it offers, so there is no `skills` service.
 
+It also reports `agent`: `{"model_provider", "model"}`, the provider it runs (`ollama`, `openai`, `anthropic`,
+`google_genai`, ...) and the model `query_agent` runs on when a call names none: the configured one, or the last
+`model` a `query_agent` call named. The model server (`base_url`) and keys are never reported. A client sends its own
+model with `query_agent` only when its provider is this one ([Agent MCP server](agent_mcp_server.md)).
+
 ## A held call
 
 A call of an `approve` tool on the agent endpoint does not run. The reply has `isError: true`, text saying it

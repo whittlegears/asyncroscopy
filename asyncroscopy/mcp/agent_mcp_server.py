@@ -170,14 +170,16 @@ class AgentMCPServer:
 
     def endpoint_info(self) -> dict:
         """For apps, not models. On the agent server: role 'agent_server', the services it offers (services.workflows: key -> tool name),
-        the other endpoints (urls) and the instrument endpoints workflows run on (workflow_instruments, the default first).
+        the other endpoints (urls), the instrument endpoints workflows run on (workflow_instruments, the default first) and
+        the model query_agent runs on when it names none (agent: model_provider and model; never its server or key).
         On the workflow operator endpoint: role 'operator', serves 'workflow_approvals', the library and run folder it
         reads, the tools it offers and the instrument endpoints it reviews for (workflow_instruments)."""
         if self.endpoint_role == "agent":
             offered = {fn.__name__ for fn in self.workflows.tools()} if self.workflows is not None else set()
             workflows = {verb: name for verb, name in workflow_services.items() if name in offered}
             return {"role": "agent_server", "urls": dict(self.urls), "services": {"workflows": workflows} if workflows else {},
-                    "workflow_instruments": list(self.workflows.endpoints.instruments) if self.workflows is not None else []}
+                    "workflow_instruments": list(self.workflows.endpoints.instruments) if self.workflows is not None else [],
+                    "agent": {"model_provider": self.swarm.config.model_provider, "model": self.swarm.model}}
         return {"role": self.endpoint_role, "serves": "workflow_approvals", "urls": dict(self.urls),
                 "library": str(self.workflows.library.root.resolve()), "state_dir": str(self.workflows.state_dir.resolve()),
                 "tools": [fn.__name__ for fn in self.workflows.operator_tools()],

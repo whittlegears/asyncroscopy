@@ -73,6 +73,8 @@ no model, and the agent server above never offers its tools; [Workflow approval]
 `general`, `team`, and goals) make their model in one place, `AgentConfig.chat_model()`
 (`asyncroscopy/agents/config.py`), from the same settings, so they always use the same provider, server and model.
 A `model` sent with `query_agent` replaces the model name only; the provider and server stay the configured ones.
+`endpoint_info.agent` reports `{"model_provider", "model"}`: the provider and the model a query that names none runs on
+(never `base_url` or a key), so a client knows whether its model is one this provider runs.
 
 | `model_provider` | LangChain class | Extra to install | What it needs |
 | --- | --- | --- | --- |
@@ -104,7 +106,7 @@ or thinking. The agents keep only the text blocks wherever they read a reply as 
 
 | Tool | Signature | Purpose |
 | --- | --- | --- |
-| `query_agent` | `(prompt: str, include_transcript: bool, graph: str, goal: bool, model: str) -> str` | Run the swarm (or the named graph) and return its response. `model` runs it on that model, a name under the server's provider (Ollama by default), instead of the server's own; SciAgentGUI sends the Ollama model chosen there. The swarm and the named graphs use the same provider and model. |
+| `query_agent` | `(prompt: str, include_transcript: bool, graph: str, goal: bool, model: str) -> str` | Run the swarm (or the named graph) and return its response. `model` runs it on that model, a name under the server's provider (Ollama by default), instead of the server's own; SciAgentGUI sends the model chosen there when its provider is the one `endpoint_info.agent.model_provider` reports. The swarm and the named graphs use the same provider and model. |
 | `spawn_agent` | `(config: str) -> str` | Add a worker; returns its name, or `""` on failure. |
 | `list_agents` | `() -> list[str]` | Names of the agents in the swarm. |
 | `list_agent_tools` | `() -> str` | JSON list of the inherited MCP tool names. |
