@@ -27,7 +27,12 @@ devices:
     properties:
       ceos_host: 10.46.217.241
       ceos_port: 9092
-      socket_timeout: 30
+      connect_timeout_s: 5     # a wrong address fails fast
+      command_timeout_s: 300   # long enough for an Enhanced tableau
+      # Correction limits (m; rad for WD). Choose the values with the corrector operators.
+      # Aberrations not listed are not limited. Example shape only, not safe values:
+      #   max_step: '{"C1": 50e-9, "A1": 20e-9}'
+      #   max_total_since_measurement: '{"C1": 200e-9}'
   data:      { module_name: asyncroscopy.data.data }
   eds:       { module_name: asyncroscopy.instruments.electron_microscope.detectors.eds }
   # Background map jobs (reserve/start/status/abort/results/release) on the Spectra 300, as on the twin

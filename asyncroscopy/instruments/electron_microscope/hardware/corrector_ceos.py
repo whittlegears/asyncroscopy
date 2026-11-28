@@ -31,11 +31,16 @@ class CEOSCorrector(CORRECTOR):
         default_value=9092,
         doc="TCP port of the CEOS hardware server",
     )
-    socket_timeout = device_property(
+    connect_timeout_s = device_property(
         dtype=float,
-        default_value=30.0,
-        doc="Socket timeout in seconds for CEOS communication: a CEOS server that does not answer in this time "
-        "fails the call instead of holding the corrector device.",
+        default_value=5.0,
+        doc="Seconds to wait for the CEOS server to accept a connection; a wrong address fails this fast.",
+    )
+    command_timeout_s = device_property(
+        dtype=float,
+        default_value=300.0,
+        doc="Seconds to wait for one command's reply: long enough for an Enhanced tableau. A CEOS server that "
+        "does not answer in this time fails the call instead of holding the corrector device.",
     )
 
     def init_device(self) -> None:
@@ -51,7 +56,7 @@ class CEOSCorrector(CORRECTOR):
         try:
             with socket.create_connection(
                 (self.ceos_host, int(self.ceos_port)),
-                timeout=float(self.socket_timeout),
+                timeout=float(self.connect_timeout_s),
             ):
                 pass
             self._last_status = "Connected"
@@ -97,8 +102,9 @@ class CEOSCorrector(CORRECTOR):
         try:
             with socket.create_connection(
                 (self.ceos_host, int(self.ceos_port)),
-                timeout=float(self.socket_timeout),
+                timeout=float(self.connect_timeout_s),
             ) as sock:
+                sock.settimeout(float(self.command_timeout_s))
                 sock.sendall(netstring)
                 raw_response = self._recv_netstring(sock)
             result = self._decode_netstring(raw_response)

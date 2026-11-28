@@ -164,14 +164,16 @@ def _ceos_reply_once(reply: dict) -> tuple[int, threading.Thread]:
 
 
 def _ceos(port: int) -> SimpleNamespace:
-    return SimpleNamespace(ceos_host="127.0.0.1", ceos_port=port, socket_timeout=5.0, _message_id=1, _last_status="",
+    return SimpleNamespace(ceos_host="127.0.0.1", ceos_port=port, connect_timeout_s=5.0, command_timeout_s=5.0, _message_id=1, _last_status="",
                            set_state=lambda s: None, _encode_netstring=CEOSCorrector._encode_netstring,
                            _recv_netstring=CEOSCorrector._recv_netstring, _decode_netstring=CEOSCorrector._decode_netstring,
                            _rpc_error=CEOSCorrector._rpc_error)
 
 
-def test_the_ceos_timeout_is_seconds_not_a_day():
-    assert CEOSCorrector.TangoClassClass.device_property_list["socket_timeout"][2] == 30.0
+def test_the_ceos_timeouts_are_seconds_not_a_day():
+    properties = CEOSCorrector.TangoClassClass.device_property_list
+    assert properties["connect_timeout_s"][2] == 5.0
+    assert properties["command_timeout_s"][2] == 300.0
 
 
 def test_a_ceos_error_reply_raises_instead_of_reading_as_success():

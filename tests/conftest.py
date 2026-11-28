@@ -301,6 +301,16 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                 # The other one has the wrong sign, so its corrections add instead of subtract.
                 {"name": "asyncroscopy/corrector/tuner", "properties": {}},
                 {"name": "asyncroscopy/corrector/wrongsign", "properties": {"correction_sign": -1.0}},
+                # For the correction limits tests in tests/instruments/test_corrector.py.
+                {
+                    "name": "asyncroscopy/corrector/limited",
+                    "properties": {
+                        "measurement_noise_fraction": 0.0,
+                        "measurement_noise_m": 0.0,
+                        "max_step": '{"C1": 10e-9, "A1": 5e-9}',
+                        "max_total_since_measurement": '{"C1": 25e-9}',
+                    },
+                },
             ],
         },
         {
@@ -866,6 +876,12 @@ def camera_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
 @pytest.fixture(scope="session")
 def stage_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
     return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/stage/default"))
+
+
+@pytest.fixture
+def limited_corrector_proxy(tango_ctx: MultiDeviceTestContext):
+    """A twin corrector with correction limits configured."""
+    return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/corrector/limited"))
 
 
 @pytest.fixture

@@ -173,8 +173,10 @@ Open `configs/Spectra300.yaml` and confirm each item with the operator or the fa
    under `[tool.uv.sources]`). A server on another major.minor version needs the matching client wheels. The
    pre-flight (step 6) reads the server's version and fails on a mismatch.
 3. **CEOS.** `devices.corrector.properties.ceos_host` and `ceos_port` (10.46.217.241:9092 in the config). CEOS
-   usually runs on the corrector PC, not this one. Get its real address. `socket_timeout: 30` bounds a stalled
-   reply.
+   usually runs on the corrector PC, not this one. Get its real address. `connect_timeout_s: 5` makes a wrong
+   address fail fast, and `command_timeout_s: 300` bounds a stalled reply while leaving room for an Enhanced
+   tableau. Set `max_step` and `max_total_since_measurement` with the corrector operators before an agent
+   corrects anything.
 4. **Stage holder limits.** No holder is configured, so only the generic limits apply (alpha ±35°, beta ±20°,
    z ±0.5 mm). Before anything moves the stage, add the fitted holder's limits from its specification sheet to
    `devices.stage.properties`:
