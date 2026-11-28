@@ -45,6 +45,7 @@ mcp:
     "*":
       - move_stage
       - acquire_map_grid
+      - calibrate_map_moves
       - correct_aberration
       - set_column_valves
       - unblank_beam

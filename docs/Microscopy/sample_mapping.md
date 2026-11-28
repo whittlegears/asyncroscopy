@@ -5,7 +5,8 @@ with regions worth a closer look marked on it. Three pieces make one:
 
 | Piece | Where | What it does |
 |---|---|---|
-| Grid scan | `ElectronMicroscope.acquire_map_grid` (instrument MCP bridge) | Measures which way the stage moves the image, steps the stage, saves every tile |
+| Moves and tiles | `ElectronMicroscope.calibrate_map_moves`, `set_image_shift`, `move_stage`, `acquire_scanned_image` (instrument MCP bridge) | Measure how beam shift and the stage move the image; one short call per move and tile |
+| One-call grid (twin and tests) | `ElectronMicroscope.acquire_map_grid` | Steps the stage over the whole grid in one command |
 | Stitching and analysis | pyTEMlib analysis MCP server (`python -m pyTEMlib.analysis_server`) | Stitches, scores regions, keeps points of interest and notes |
 | Workflow | `asyncroscopy.agent_workflows.sample_map` (a LangGraph graph) | Joins the two, pauses for a person, reports |
 
@@ -42,8 +43,9 @@ start_workflow("sample_map", '{"request": {"name": "grid1", "rows": 3, "cols": 3
 2. **Approve.** The run pauses with the plan, because the scan moves the
    stage. Answer with `resume_workflow(thread_id, '{"approved": true}')`, or
    `false`, or `{"changes": {...}}` to plan again.
-3. **Acquire.** One `acquire_map_grid` call. The stage loop runs on the
-   instrument, not in the model.
+3. **Calibrate, then tile.** See "Tile by tile" below. (With
+   `"positioning": "grid_command"`, or an instrument without
+   `calibrate_map_moves`, it is one `acquire_map_grid` call instead.)
 4. **Collect.** The tiles become a pyTEMlib map run (`collect_map_run`, or
    a run file written directly when the workflow is given `run_dir`).
 5. **Assemble.** `assemble_map` stitches, and the workflow waits for the job.
@@ -58,6 +60,71 @@ start_workflow("sample_map", '{"request": {"name": "grid1", "rows": 3, "cols": 3
 
 A failure at any step ends in the report, with the instrument's or the
 server's own message.
+
+## Tile by tile: beam shift inside blocks, the stage between them
+
+Beam (image) shift places the probe far more precisely than the stage. A
+stage lands nanometres off, with backlash and settling, and its encoders
+read back where it was told to go. At atomic resolution a pixel is tens of
+picometres. But beam shift reaches only a short way, and large shifts add
+off-axis aberrations. So the workflow maps in blocks, as SerialEM's hybrid
+montages do: every tile in a block is reached by beam shift from the block's
+centre, and the stage moves only from block to block.
+
+| `positioning` | Moves |
+|---|---|
+| `hybrid` (default when the bridge offers beam shift) | Beam shift inside blocks sized to `max_shift_m`; the stage between blocks |
+| `beam_shift` | Beam shift only; the stage never moves (the grid must fit in `max_shift_m`) |
+| `stage` | The stage for every tile |
+| `grid_command` | One `acquire_map_grid` call (twin and tests only: on a microscope it outlasts the bridge's 30 s command limit) |
+
+The grid is centred on the starting view. The loop is plain code, with no
+model inside it:
+
+1. **Calibrate.** `calibrate_map_moves` measures how beam shift (and the
+   stage) moves the image, with one small move per axis. A known matrix can
+   be passed instead (`shift_to_image_px_per_m`, `stage_to_image_px_per_m`).
+2. **Survey after each stage move.** One image at `survey_fov_m` (default
+   `calibration_fov_m`, else twice the field of view) is matched against the
+   last block's survey. A wider view shows features where a tile's overlap
+   shows only lattice, so this finds the stage's error, and beam shift then
+   takes it out.
+3. **Each tile.** Set the beam shift and read it back, acquire, and match the
+   tile against a neighbour already taken (pyTEMlib `match_tiles`). Inside a
+   block the search is only 6 px wide, too small to lock one lattice period
+   off. The measured error corrects the next aim. A tile that lands more than
+   `retake_px` (default 2% of the tile) off is taken again, once.
+4. **Refine as it goes.** Every matched pair in a block measures how beam
+   shift really moves the image. From two pairs on, the calibration is
+   refitted, so a 1% error in the test moves does not grow across the block.
+5. **Ask when it cannot tell.** After `max_misses` (default 3) tiles in a row
+   that do not match, the run pauses (`mapping_quality`) for an agent or a
+   person: continue, or stop and stitch what is taken.
+6. **Restore.** The beam shift and the stage go back to where they started,
+   on every path.
+
+Each tile goes to the stitcher at the place its matches put it, and the
+stitcher's search is then tightened to a few pixels. Every tile records its
+commanded and read-back stage and beam shift, its time, and its match, so a
+real run keeps what is needed to replay it later.
+
+Measured on `asyncroscopy/digitaltwin/mapping_real`: a twin whose stage lands
+0.6 nm (15 px) off and reads back the commanded position, with beam shift
+limited to 12 nm and turned 3 degrees against the stage. 3 x 3 grid of 10 nm,
+256 px tiles; tile places before stitching against where the beam really
+looked, over four random seeds (`tests/test_beam_shift_mapping.py`):
+
+| Positioning | Error before stitching |
+|---|---|
+| `stage`, no matching | median 12-35 px, up to 57 px |
+| `beam_shift` | at most 1.8 px |
+| `hybrid`, 2 x 2 blocks (`max_shift_m` 6 nm) | at most 1.0 px, with stage errors of up to 36 px measured by the surveys |
+
+Not yet known for the microscope: the beam-shift range in STEM on this
+instrument (AutoScript's limits are not published), how far shifts can go
+before off-axis aberrations matter, and how long each tile's inline preview
+takes. The AutoScript backend now raises when a shift is refused or does not
+read back, instead of logging it and imaging the old place again.
 
 ## Which way the stage moves the image
 

@@ -590,7 +590,12 @@ class AutoScriptMicroscope(ElectronMicroscope):
             self.microscope.auto_functions.run_objective_auto_stigmator(settings)
 
     def _set_image_shift(self, shift):
-        """Apply image shift in meters."""
+        """Apply image shift in meters (beam shift in STEM); raises if the scope refuses it or does not reach it.
+
+        A map placed by beam shift relies on every tile landing where it was sent, so a
+        refused or clamped shift must fail the call: logging it and carrying on would
+        silently image the previous position again.
+        """
         x_shift = float(shift[0])
         y_shift = float(shift[1])
         try:
@@ -600,6 +605,14 @@ class AutoScriptMicroscope(ElectronMicroscope):
                 self._microscope.optics.deflectors.image_shift = (x_shift, y_shift)
         except Exception as e:
             self.error_stream(f"Failed to set image shift: {e}")
+            raise ValueError(f"The microscope refused image shift ({x_shift:.6g}, {y_shift:.6g}) m: {e}") from e
+        actual = self._get_image_shift()
+        tolerance = max(1e-12, 1e-3 * float(np.hypot(x_shift, y_shift)))
+        if float(np.hypot(actual[0] - x_shift, actual[1] - y_shift)) > tolerance:
+            raise ValueError(
+                f"Image shift set to ({x_shift:.6g}, {y_shift:.6g}) m but reads back "
+                f"({float(actual[0]):.6g}, {float(actual[1]):.6g}) m: probably beyond the deflector range"
+            )
 
     def _set_diffraction_shift(self, shift):
         """Apply image shift in meters."""

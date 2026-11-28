@@ -99,7 +99,9 @@ def write_map_run(
     pixel_size_m = float(manifest["pixel_size_nm"]) * 1e-9
     matrix = (manifest.get("calibration") or {}).get("px_per_m")
     stage = [t["stage_xy_m"] for t in tiles]
-    if matrix is None:
+    if all("centre_xy_m" in t for t in tiles):
+        centres = [list(map(float, t["centre_xy_m"][:2])) for t in tiles]  # placed tile by tile (sample_map's tile loop)
+    elif matrix is None:
         centres = [list(map(float, xy[:2])) for xy in stage]  # no calibration: trust the stage axes
     else:
         centres = image_frame_positions(stage, matrix, pixel_size_m)
@@ -134,6 +136,14 @@ def write_map_run(
                 data.attrs["stage_actual_m"] = [float(v) for v in tile["stage_xy_m"][:2]]
                 if tile.get("commanded_xy_m") is not None:
                     data.attrs["commanded_xy_m"] = [float(v) for v in tile["commanded_xy_m"][:2]]
+                # Kept so a real run can be replayed (and a twin built from it): the beam shift as
+                # read back, when the tile was taken, and how it matched its neighbour.
+                if tile.get("shift_xy_m") is not None:
+                    data.attrs["image_shift_m"] = [float(v) for v in tile["shift_xy_m"][:2]]
+                if tile.get("acquired_s") is not None:
+                    data.attrs["acquired_s"] = float(tile["acquired_s"])
+                if tile.get("match") is not None:
+                    data.attrs["match"] = json.dumps(tile["match"])
         partial.replace(path)
     except BaseException:
         partial.unlink(missing_ok=True)

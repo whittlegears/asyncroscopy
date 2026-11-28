@@ -89,6 +89,12 @@ The long-running branch already has graphs built this way under
   measure `scan_linear` itself (twin 3 x 3: every tile within 0.46 px). The
   drift test now runs on four seeds at 15%: the old 10% limit fitted only one
   seed. Still to do: a pull request to pycroscopy/pyTEMlib.
+- **Mapping on the microscope.** The tile-by-tile loop (beam shift inside
+  blocks, surveys after stage moves, matching and correcting every tile) is
+  tested on a twin with a realistic stage only. To learn on the first real
+  run: the beam-shift range in STEM, the time per tile, and whether surveys at
+  `calibration_fov_m` match on real samples. pyTEMlib does not read tile
+  times from a run yet, so its drift model is not used.
 - **Not run on a microscope or with Gemma.** Everything here is tested on the
   digital twins and offline only.
   - Structured routing has not been tried with the local Gemma model; Ollama is

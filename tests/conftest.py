@@ -175,7 +175,26 @@ def tango_ctx(data_save_dir):
                         "sample_particle_count": 80,
                         "stage_move_noise_std": 30e-12,
                     },
-                }
+                },
+                {
+                    # The same sample on a stage like a real one: each move lands about
+                    # 0.6 nm (15 px) off and reads back where it was told to go, while the
+                    # beam shift is precise, limited in range and turned against the stage.
+                    # (Much more than 0.6 nm would leave neighbours' overlaps out of reach.)
+                    "name": "asyncroscopy/digitaltwin/mapping_real",
+                    "properties": {
+                        "scan_device_address": "asyncroscopy/scan/default",
+                        "stage_device_address": "asyncroscopy/stage/default",
+                        "acquisition_save_directory": str(data_save_dir),
+                        "sample_size_xy": 30e-9,
+                        "sample_particle_count": 80,
+                        "stage_move_noise_std": 0.6e-9,
+                        "stage_reports_commanded": True,
+                        "image_shift_max_m": 12e-9,
+                        "image_shift_rotation_deg": 3.0,
+                        "image_shift_noise_std": 5e-12,
+                    },
+                },
             ],
         },
         {
@@ -252,6 +271,11 @@ def twin_proxy(tango_ctx):
 @pytest.fixture(scope="session")
 def mapping_twin_proxy(tango_ctx):
     return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/digitaltwin/mapping"))
+
+
+@pytest.fixture(scope="session")
+def mapping_real_twin_proxy(tango_ctx):
+    return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/digitaltwin/mapping_real"))
 
 
 @pytest.fixture(scope="session")
