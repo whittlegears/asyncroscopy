@@ -215,3 +215,87 @@ def describe_native(name: str) -> ToolDescriptor:
 
 def _is_void(in_type: Any) -> bool:
     return in_type == tango.CmdArgType.DevVoid
+
+
+def with_declared_limits(parameters: dict, hint: dict) -> dict:
+    """A tool's JSON input schema with the ranges, choices and units its command declares in ``action_hints``
+    (``args``: name, min, max, enum, units). Ranges go in ``minimum`` and ``maximum`` (on an array's items when
+    one range holds for every item) and text choices in ``enum``; units, number choices and ranges that differ
+    element by element go in the property's description. Only keywords every model provider accepts are used.
+    The device still enforces every limit; this only lets a client see them before it calls."""
+    properties = (parameters or {}).get("properties") or {}
+    args = [a for a in (hint or {}).get("args") or [] if isinstance(a, dict)]
+    if not properties or not args:
+        return parameters
+    out = {**parameters, "properties": dict(properties)}
+    for arg in args:
+        name = _property_for(arg, properties, len(args))
+        if name is None:
+            continue
+        prop = dict(properties[name])
+        value = _value_schema(prop)
+        if value is None:
+            continue
+        target = value
+        if value.get("type") == "array":
+            target = value["items"] = dict(value.get("items") or {})
+        for key, keyword in (("min", "minimum"), ("max", "maximum")):
+            if _is_number(arg.get(key)):
+                target[keyword] = arg[key]
+        choices = arg.get("enum")
+        if isinstance(choices, list) and choices and all(isinstance(c, str) for c in choices):
+            target["enum"] = choices
+        said = _limits_in_words(arg)
+        if said and said not in (prop.get("description") or ""):
+            prop["description"] = f"{prop['description'].rstrip('. ')}. {said}" if prop.get("description") else said
+        out["properties"][name] = prop
+    return out
+
+
+def _property_for(arg: dict, properties: dict, count: int) -> str | None:
+    """The schema property an argument describes: the one of its name, else the only one there is."""
+    if arg.get("name") in properties:
+        return arg["name"]
+    if len(properties) == 1 and count == 1:
+        return next(iter(properties))
+    return None
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _limits_in_words(arg: dict) -> str:
+    """Units, number choices and element-by-element ranges as a sentence."""
+    units, low, high, elements, choices = (arg.get(k) for k in ("units", "min", "max", "elements", "enum"))
+    words = []
+    if isinstance(choices, list) and choices and not all(isinstance(c, str) for c in choices):
+        words.append("One of " + ", ".join(str(c) for c in choices) + ".")
+    lists = [v for v in (units, low, high) if isinstance(v, list)]
+    if not lists:
+        return " ".join(words + ([f"Units: {units}."] if isinstance(units, str) and units else []))
+    n = max(len(v) for v in lists + ([elements] if isinstance(elements, list) else []))
+    labels = _per_element(elements, n) if isinstance(elements, list) else [f"element {i}" for i in range(n)]
+    parts = []
+    for label, lo, hi, unit in zip(labels, _per_element(low, n), _per_element(high, n), _per_element(units, n)):
+        span = f"{lo}..{hi}" if lo is not None or hi is not None else ""
+        parts.append(f"{label}: {' '.join(p for p in (span, unit) if p)}" if span or unit else str(label))
+    return " ".join(words + ["Elements " + ", ".join(parts) + "."])
+
+
+def _per_element(value: Any, n: int) -> list:
+    """``value`` for each of ``n`` elements: a list padded with None, or one value repeated."""
+    return list(value) + [None] * (n - len(value)) if isinstance(value, list) else [value] * n
+
+
+def _value_schema(prop: dict) -> dict | None:
+    """The part of a property's schema that holds its value: itself, or its one non-null branch of an anyOf
+    (copied into ``prop``, so it can be changed)."""
+    if "anyOf" not in prop:
+        return prop
+    branches = [i for i, b in enumerate(prop["anyOf"]) if b.get("type") != "null"]
+    if len(branches) != 1:
+        return None
+    prop["anyOf"] = list(prop["anyOf"])
+    prop["anyOf"][branches[0]] = dict(prop["anyOf"][branches[0]])
+    return prop["anyOf"][branches[0]]

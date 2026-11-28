@@ -12,6 +12,7 @@ Every `ASYNCROSCOPY_*` variable is read in one place, `asyncroscopy/settings.py`
 | `ASYNCROSCOPY_AGENT_MEMORY` | Agent notes and learned skills | `<outputs>/agent_memory` |
 | `ASYNCROSCOPY_TASK_TRACE` | Agent task events; empty turns them off | `<outputs>/trace/agent_tasks.jsonl` |
 | `ASYNCROSCOPY_INSTRUMENT_NOTES` | A team's own `INSTRUMENT.md`, read as well as the memory folder's | none |
+| `ASYNCROSCOPY_REFERENCE_TABLES` | A team's own folder of reference CSV tables, read as well as the memory folder's `reference/` (see `asyncroscopy/agents/context/README.md`) | none |
 | `ASYNCROSCOPY_INTEGRITY_LOG` | The seal manifest | `<outputs>/integrity/manifest.jsonl` |
 | `ASYNCROSCOPY_INTEGRITY_KEY` | The seal key, as hex (wins over the key file) | none |
 | `ASYNCROSCOPY_INTEGRITY_KEY_FILE` | File holding the seal key; made on first use | `<outputs>/integrity/key` |

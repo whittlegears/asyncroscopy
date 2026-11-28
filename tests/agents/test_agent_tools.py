@@ -86,7 +86,8 @@ def test_endpoint_info_agent_tools_are_the_general_agents_tools(endpoint, monkey
 
 def test_a_stem_gets_the_curated_set_and_the_analysis_waits_only_without_an_analysis_server(endpoint, monkeypatch, tmp_path):
     with_analysis, _ = general_agent_tools(endpoint(TWIN, "http://127.0.0.1:8003/mcp"), monkeypatch, tmp_path)
-    assert "DigitalTwin_get_stage" in with_analysis and "assemble_map" in with_analysis
+    assert "DigitalTwin_get_parameters" in with_analysis and "assemble_map" in with_analysis
+    assert "DigitalTwin_get_stage" not in with_analysis and "DigitalTwin_get_fov" not in with_analysis and "add_poi" not in with_analysis
     assert "DigitalTwin_set_beam_current" not in with_analysis and "Mapper_reserve" not in with_analysis
     assert "analysis_job_status" not in with_analysis and "calculate_probe_size" not in with_analysis
     without, _ = general_agent_tools(endpoint(TWIN, ""), monkeypatch, tmp_path)

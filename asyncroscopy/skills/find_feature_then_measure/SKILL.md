@@ -6,7 +6,7 @@ min_asyncroscopy: 0.1.0
 keywords: [find a particle, find a feature, find a grain, on it, on the particle, at the particle, locate, spot, cluster]
 requires: ["*_acquire_scanned_image", view_data]
 acts: true
-tools: [run_workflow, workflow_status, view_data, find_features, "*_get_fov", "*_unblank_beam", "*_blank_beam", "*_acquire_scanned_image", "*_acquire_spectrum", "*_place_beam_at", "*_move_stage", "*_get_stage", "*_set_fov"]
+tools: [run_workflow, workflow_status, view_data, find_features, "*_get_parameters", "*_unblank_beam", "*_blank_beam", "*_acquire_scanned_image", "*_acquire_spectrum", "*_place_beam_at", "*_move_stage", "*_set_fov"]
 ---
 
 # Find a feature, then measure it
@@ -36,7 +36,7 @@ then `view_data` on the spectrum as text.
 1. Image the area with `<Microscope>_acquire_scanned_image` at a field of view several times the feature (300 nm for
    particles), with the beam unblanked (`<Microscope>_unblank_beam` first, `<Microscope>_blank_beam` after).
 2. `find_features` with `{"image": <key>, "n": 1}` gives the feature's stage position `x_m`, `y_m`.
-3. `<Microscope>_get_stage` for z, alpha and beta, `<Microscope>_move_stage` to `[x_m, y_m, z, alpha, beta]`, a smaller
+3. `<Microscope>_get_parameters` (its `stage_position`) for z, alpha and beta, `<Microscope>_move_stage` to `[x_m, y_m, z, alpha, beta]`, a smaller
    field of view with `<Microscope>_set_fov`, then unblank, `<Microscope>_acquire_scanned_image`, blank.
 
 Report the feature's position (metres), the key of the measurement and what it shows. Never measure a random spot.

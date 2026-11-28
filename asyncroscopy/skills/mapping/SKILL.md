@@ -8,7 +8,7 @@ keywords: [mapping, overview, stitch, grid, tiles, survey, mosaic, montage, larg
 requires: [Mapper*_reserve]
 new_map: true
 acts: true
-tools: [run_job, wait_for_job, Mapper_abort, assemble_map, score_map, map_info, get_region, list_pois, add_poi, view_data, list_data]
+tools: [run_job, wait_for_job, Mapper_abort, assemble_map, score_map, map_info, get_region, list_pois, view_data, list_data]
 ---
 
 # Mapping a sample

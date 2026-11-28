@@ -51,6 +51,7 @@ class Settings:
     agent_memory: Path
     task_trace: str
     instrument_notes: str | None
+    reference_tables: str | None
     acquisition_dir: str | None
     integrity_log: Path
     integrity_key_file: Path
@@ -110,6 +111,7 @@ class Settings:
             agent_memory=Path(env.get("ASYNCROSCOPY_AGENT_MEMORY") or outputs / "agent_memory"),
             task_trace=env.get("ASYNCROSCOPY_TASK_TRACE", str(outputs / "trace" / "agent_tasks.jsonl")),  # "" turns it off
             instrument_notes=env.get("ASYNCROSCOPY_INSTRUMENT_NOTES") or None,
+            reference_tables=env.get("ASYNCROSCOPY_REFERENCE_TABLES") or None,
             acquisition_dir=env.get("ASYNCROSCOPY_ACQUISITION_DIR") or None,
             integrity_log=Path(env.get("ASYNCROSCOPY_INTEGRITY_LOG") or outputs / "integrity" / "manifest.jsonl"),
             integrity_key_file=Path(env.get("ASYNCROSCOPY_INTEGRITY_KEY_FILE") or outputs / "integrity" / "key"),

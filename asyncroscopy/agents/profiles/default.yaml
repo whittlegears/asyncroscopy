@@ -53,15 +53,17 @@ tools:
   # traces are calls that always come as a pair or are always
   # made first. run_job is reserve+start, wait_for_job also waits on analysis jobs and returns results,
   # and the skills are put in the prompt. find_tools and call_tool reach every other tool of the endpoint.
-  generic: [find_tools, call_tool, run_job, wait_for_job, list_devices, list_data, view_data,
-            collect_map_run, assemble_map, score_map, map_info, get_region, list_pois, add_poi, list_scorers,
+  # add_poi is for programs (the Mapper, workflows): a model marks a map with annotate, one way to do it.
+  generic: [find_tools, call_tool, run_job, wait_for_job, list_devices, list_data, view_data, reference,
+            collect_map_run, assemble_map, score_map, map_info, get_region, list_pois, list_scorers,
             annotate, list_annotations, edit_annotation, to_stage, to_pixel, place_image, find_features,
             # Workflow tools from the analysis server
             list_workflows, get_workflow, run_workflow, workflow_status, answer_workflow, stop_workflow, resume_workflow,
             list_blocks, propose_workflow]
-  # A curated STEM set: a 4-8 B model loses track with all ~80 microscope tools.
-  stem: ["*_get_stage", "*_get_sample", "*_move_stage", "*_get_parameters", "*_acquire_scanned_image", "*_acquire_spectrum",
-         "*_set_fov", "*_get_fov", "*_aim_image_shift", "*_set_image_shift", "*_get_image_shift", "*_set_defocus", "*_place_beam",
+  # A curated STEM set: a 4-8 B model loses track with all ~80 microscope tools. get_parameters reports the
+  # stage position and the field of view on every backend, so get_stage and get_fov are not in it.
+  stem: ["*_get_sample", "*_move_stage", "*_get_parameters", "*_acquire_scanned_image", "*_acquire_spectrum",
+         "*_set_fov", "*_aim_image_shift", "*_set_image_shift", "*_get_image_shift", "*_set_defocus", "*_place_beam",
          "*_place_beam_at", "*_blank_beam", "*_unblank_beam", "Mapper*_abort"]
   # Only when the instrument endpoint has no mcp.urls.analysis does an agent need the analysis server's own waits.
   analysis_waits: [analysis_job_status, analysis_job_results]

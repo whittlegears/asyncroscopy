@@ -36,8 +36,9 @@ from asyncroscopy.core.names import CALLER_HEADER, ENVELOPE_VERBS, RUN_HEADER, T
 from asyncroscopy.core.net import bind_host, is_remote_host
 from asyncroscopy.data.data_reader import numpy_to_python
 from asyncroscopy.mcp import endpoint_auth, host_guard, local_docs
-from asyncroscopy.mcp.components import data_tools, discovery, estop, jobs, memory_tools, permissions, skills_tools, trace_tools, turns
+from asyncroscopy.mcp.components import data_tools, discovery, estop, jobs, memory_tools, permissions, reference_tools, skills_tools, trace_tools, turns
 from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk
+from asyncroscopy.mcp.limits import Limits
 from asyncroscopy.mcp.interceptors import Call, Interceptor, run_call
 from asyncroscopy.safety.permissions import default_approval_ttl_s
 from asyncroscopy.safety.policy import check_overrides, hard_blocked, is_envelope_device, is_probe_device, is_read_only, is_stem_device, operator_only
@@ -201,13 +202,14 @@ class MCPServer:
         self.data = data_tools.register(self, cfg)
         self.skills = skills_tools.register(self, cfg)
         self.memory = memory_tools.register(self, cfg)
+        self.reference = reference_tools.register(self, cfg)
         self.discovery = discovery.register(self, cfg)
         self.estop = estop.register(self, cfg)
         self.jobs = jobs.register(self, cfg)
         self.traces = trace_tools.register(self, cfg)
         self.turns = turns.register(self, cfg)
         self.permissions = permissions.register(self, cfg)
-        self.components = [self.data, self.skills, self.memory, self.discovery, self.estop, self.jobs, self.traces, self.turns, self.permissions]
+        self.components = [self.data, self.skills, self.memory, self.reference, self.discovery, self.estop, self.jobs, self.traces, self.turns, self.permissions]
         self._simulated: bool | None = None
         self.auth = endpoint_auth.attach(self, auth)  # None without mcp.auth
         self.permissions.attach()
@@ -509,7 +511,7 @@ class MCPServer:
             return run_call(call, chain, lambda args: self._normalize_command_result(out_type, func(*args)))
 
         py_return_type = self._tango_type_to_python(out_type)
-        doc = self._tool_doc(prefix, dev_class, command_name, cmd_info, in_desc, local_summary)
+        doc = self._tool_doc(prefix, command_name, cmd_info, local_summary)
 
         # The name of the parameter comes from the param line of the description. Without one it is arg.
         match = re.search(r"(?::param|@param)\s+(\w+):", in_desc or "")
@@ -573,7 +575,8 @@ class MCPServer:
                     arg = json.dumps(arg, sort_keys=True, separators=(",", ":"))
                 return _run({param_name: numpy_to_python(arg)}, arg)
 
-            params = [inspect.Parameter(param_name, inspect.Parameter.KEYWORD_ONLY, annotation=Annotated[arg_type | None, Field(description=json_desc)], default=None)]
+            # One description: arg_type carries it too, and nesting it would print it twice.
+            params = [inspect.Parameter(param_name, inspect.Parameter.KEYWORD_ONLY, annotation=Annotated[str | dict[str, Any] | list[Any] | None, Field(description=json_desc)], default=None)]
             params += [inspect.Parameter(f, inspect.Parameter.KEYWORD_ONLY, annotation=Annotated[Any, Field(description=f"Same as {param_name}.{f}.")], default=None) for f in fields]
         else:
             def wrapper(*args, **kwargs):
@@ -583,27 +586,20 @@ class MCPServer:
             params = [inspect.Parameter(param_name, inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=arg_type)]
         return wrapper, params
 
-    def _tool_doc(self, prefix: str, dev_class: str, command_name: str, cmd_info: CommandInfo, in_desc: str, local_summary: str) -> str:
-        """The description a model reads for one command. What the command is for comes first because models weigh the first line most."""
+    def _tool_doc(self, prefix: str, command_name: str, cmd_info: CommandInfo, local_summary: str) -> str:
+        """The description a model reads for one command: what it does. The Tango class, command and types are left
+        out (they tell a model nothing, and the argument's own description says what it takes)."""
         device = self.devices[prefix]
-        in_type, out_type, out_desc = cmd_info.in_type, cmd_info.out_type, cmd_info.out_type_desc
-        lines = [f"Tango Device Class: {dev_class}", f"Tango Command: {command_name}"]
-        # A DevVoid type line tells a model nothing and small models read every line.
-        if in_type != CmdArgType.DevVoid:
-            lines.append(f"Input Type: {in_type.name}")
-        if in_desc and not _placeholder_doc(in_desc) and _without_param_name(in_desc):
-            lines.append(f"Input Description: {_without_param_name(in_desc)}")
-        if out_type != CmdArgType.DevVoid:
-            lines.append(f"Output Type: {out_type.name}")
-        if out_desc and not _placeholder_doc(out_desc):
-            lines.insert(0, out_desc)
+        lines = []
+        if cmd_info.out_type_desc and not _placeholder_doc(cmd_info.out_type_desc):
+            lines.append(cmd_info.out_type_desc)
         elif local_summary:
-            lines.insert(0, local_summary)
+            lines.append(local_summary)
         if device.envelope and device.job_kind and command_name.lower() in ENVELOPE_VERBS:
             lines.insert(0, f"{prefix} job: {device.job_kind}.")
         if device.envelope and command_name == "reserve" and device.plan_example:
             lines.insert(1, f'Example request: {{"plan": {device.plan_example}}}')
-        return "\n".join(lines)
+        return "\n".join(lines) or command_name.replace("_", " ")
 
     def _warn_about_risks(self) -> None:
         """Print what an instrument author most likely got wrong in the risk settings: an override that matches no
@@ -668,10 +664,13 @@ class MCPServer:
             if self.verbose:
                 print(f"Registered native tool: {name}")
         num_device_tools = 0
+        self.limits = Limits(self)
         for prefix, commands in self.tools.items():
             for command_name, wrapped in commands.items():
                 try:
-                    tool_obj = Tool.from_function(wrapped, annotations=_annotations(self.descriptors[wrapped.__name__].acts))
+                    descriptor = self.descriptors[wrapped.__name__]
+                    tool_obj = Tool.from_function(wrapped, annotations=_annotations(descriptor.acts))
+                    tool_obj = self.limits.add(tool_obj, prefix, command_name)
                     self.mcp.add_tool(tool_obj)
                     self.registered[tool_obj.name] = tool_obj
                     num_device_tools += 1
@@ -679,6 +678,7 @@ class MCPServer:
                     if self.verbose:
                         print(f"Failed to wrap {prefix}.{command_name}: {e}")
                         traceback.print_exc()
+        self.mcp.add_middleware(self.limits)
         self._warn_about_risks()
         self._report_fallbacks()
         self.permissions.publish()

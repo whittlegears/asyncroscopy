@@ -13,7 +13,7 @@ on which, and backends implement only ``_x`` methods:
   property, reported as assumed);
 * ``stage_moving``, stage access (``get_stage``, ``move_stage``) and the instrument's ``clock_s``;
 * the support-device proxies (``_connect_detector_proxies``, from ``proxy_addresses``);
-* the SAMPLE device: ``get_dose`` asks it, and every dataset records what it says is loaded;
+* the SAMPLE device: every dataset records what it says is loaded (its own ``get_dose`` reads the dose ledger);
 * one command lock: every public command that reaches the instrument runs under it (``hardware_call``),
   except ``blank_beam``, which never waits for another command. ``_check_connected`` lets a backend refuse
   a call when it has no connection;
@@ -133,11 +133,6 @@ def unsupported(device: object, what: str) -> None:
     )
 
 
-def _has_database_server() -> bool:
-    """A file database (the test contexts) or no database cannot list properties: the call reaches a nil CORBA reference."""
-    return bool(tango.Util._UseDb and not tango.Util._FileDb)
-
-
 class ScanningBeamInstrument(Instrument):
     """A blankable beam rastered over a field of view on a stage: the public commands every backend shares."""
 
@@ -208,13 +203,9 @@ class ScanningBeamInstrument(Instrument):
         self.info_stream('Disconnected from microscope hardware')
 
     def _connect_detector_proxies(self) -> None:
-        """A DeviceProxy for every configured detector and sub-device: the declared ``proxy_addresses``, then every other
-        ``<name>_device_address`` set for this device in the Tango database. A device a config adds (an EELS, a second
-        camera) so reaches the instrument without a property for it in the code. A blank address is skipped."""
-        addresses = {name: getattr(self, prop, "") for name, prop in self.proxy_addresses.items()}
-        for name, address in self._configured_addresses().items():
-            addresses.setdefault(name, address)
-        for name, address in addresses.items():
+        """A DeviceProxy for every configured detector and sub-device (``proxy_addresses``); a blank address is skipped."""
+        for name, prop in self.proxy_addresses.items():
+            address = getattr(self, prop, "")
             if not address:
                 self.info_stream(f"Skipping {name}: no address configured")
                 continue
@@ -225,31 +216,6 @@ class ScanningBeamInstrument(Instrument):
                 self.info_stream(f"Connected to detector proxy: {name} @ {address}")
             except tango.DevFailed as exc:
                 self.error_stream(f"Failed to connect to {name} proxy at {address}: {exc}")
-
-    def _configured_addresses(self) -> dict[str, str]:
-        """Every ``<name>_device_address`` property the Tango database holds for this device, declared or not, as
-        {name: address}. Empty without a database server (tests, file or no-DB mode)."""
-        suffix = "_device_address"
-        if not _has_database_server():
-            return {}
-        try:
-            db = tango.Util.instance(False).get_database()
-        except tango.DevFailed:
-            return {}
-        try:
-            listed = db.get_device_property_list(self.get_name(), f"*{suffix}")
-            names = [str(n) for n in getattr(listed, "value_string", listed)]
-            values = db.get_device_property(self.get_name(), names) if names else {}
-        except Exception as exc:
-            self.debug_stream(f"no device addresses read from the database: {exc}")
-            return {}
-        found = {}
-        for prop, value in values.items():
-            address = str(value[0]).strip() if value else ""
-            name = prop[: -len(suffix)]
-            if address and name and name != "instrument" and address.lower() != self.get_name().lower():
-                found[name] = address
-        return found
 
     def _proxy_timeout_ms(self, name: str) -> int:
         """How long a call to sub-device ``name`` may take."""
@@ -331,16 +297,6 @@ class ScanningBeamInstrument(Instrument):
         scan = self._detector_proxies.get('scan')
         region = list(check_scan(scan.imsize, scan.dwell_time, list(scan.scan_region)))  # a bad scan is refused before it reaches the instrument
         return self._acquire_scanned_image(scan.imsize, scan.dwell_time, detector_list, region, scan.output_format)
-
-    @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"x_m": ..., "y_m": ...} for the dose at one stage point, or {} for the exposure count only.', risk="low", role="setting.read")
-    def get_dose(self, request: str) -> str:
-        """Electron dose already put on the loaded sample, from the SAMPLE device's dose ledger: exposures counted (scanned
-        frames and parked-beam spectra), and at a stage point the exposures that covered it and their summed dose in e/A^2;
-        "not_counted" says what is not counted."""
-        sample = self._detector_proxies.get("sample")
-        if sample is None:
-            return json.dumps({"sample_load_id": None, "sample_id": None, "exposures": None, "error": "no SAMPLE device is configured for this instrument"})
-        return sample.get_dose(request)
 
     @command(dtype_in=DevVarFloatArray, dtype_out=None, doc_in=':param position: [x, y] as fractions of the current image, each from 0 to 1: x from the left edge, y from the top; '
                     '[0.5, 0.5] is the centre. Not metres and not pixels: a feature at column c, row r of a W x H image is [c / W, r / H].',
