@@ -22,6 +22,7 @@ import pytest
 
 import numpy as np
 import tango
+import tango.server
 
 # The DATA device must never reach a developer's running Tiled, which by default is at
 # 127.0.0.1:9091. Point it at a closed local port for the whole session.
@@ -218,6 +219,37 @@ def ground_truth_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(scope="session")
 def job_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.mktemp("jobs")
+
+
+def dangling_device_addresses(devices_info: list[dict]) -> list[str]:
+    """Every ``*_device_address`` in ``devices_info`` (set there, or the class default it falls back to) that names a
+    device the context does not host. Blank means "none configured" and is allowed.
+
+    The session context runs without a Tango database, so a DeviceProxy to a name it does not host has nothing to
+    resolve against. A job worker thread that builds one while other Tango threads run crashes the interpreter on
+    Linux (exit 139) instead of raising: the mapper's default SAMPLE address did exactly that, mid-test, in CI.
+    """
+    hosted = {device["name"].lower() for group in devices_info for device in group["devices"]}
+    dangling = []
+    for group in devices_info:
+        cls = group["class"]
+        declared = {name: getattr(cls, name) for name in dir(cls) if name.endswith("_device_address")
+                    and isinstance(getattr(cls, name, None), tango.server.device_property)}
+        for device in group["devices"]:
+            properties = device.get("properties", {})
+            for name, prop in declared.items():
+                address = str(properties.get(name, prop.default_value or "")).strip()
+                if address and address.lower() not in hosted:
+                    source = "set" if name in properties else "class default"
+                    dangling.append(f"{device['name']}.{name} = {address!r} ({source})")
+    return dangling
+
+
+def refuse_dangling_device_addresses(devices_info: list[dict]) -> None:
+    dangling = dangling_device_addresses(devices_info)
+    if dangling:
+        raise pytest.UsageError("test devices point at devices this context does not host; add the device to the "
+                                "context or set the address blank:\n  " + "\n  ".join(dangling))
 
 
 @pytest.fixture(scope="session")
@@ -583,6 +615,7 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                 {
                     "name": "asyncroscopy/mapper/dose",
                     "properties": {
+                        "sample_device_address": "asyncroscopy/sample/mapping",
                         "microscope_device_address": "asyncroscopy/digitaltwin/dose",
                         "scan_device_address": "asyncroscopy/scan/default",
                         "eds_device_address": "asyncroscopy/eds/default",
@@ -596,6 +629,7 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                     {
                         "name": f"asyncroscopy/mapper/specimen_{source}",
                         "properties": {
+                            "sample_device_address": "asyncroscopy/sample/mapping",
                             "microscope_device_address": f"asyncroscopy/digitaltwin/specimen_{source}",
                             "scan_device_address": f"asyncroscopy/scan/specimen_{source}",
                             "eds_device_address": "asyncroscopy/eds/default",
@@ -613,6 +647,7 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                     # Maps of the drifting twin below, for the tests in test_dry_run_and_clock.py that need one source of time.
                     "name": "asyncroscopy/mapper/drift",
                     "properties": {
+                        "sample_device_address": "asyncroscopy/sample/mapping",
                         "microscope_device_address": "asyncroscopy/digitaltwin/drift",
                         "scan_device_address": "asyncroscopy/scan/drift",
                         "stage_device_address": "asyncroscopy/stage/drift",
@@ -628,6 +663,7 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                     # Maps of the 5e-11 m/s twin above, with and without live drift tracking, for test_live_drift.py.
                     "name": "asyncroscopy/mapper/livedrift",
                     "properties": {
+                        "sample_device_address": "asyncroscopy/sample/mapping",
                         "microscope_device_address": "asyncroscopy/digitaltwin/livedrift",
                         "scan_device_address": "asyncroscopy/scan/livedrift",
                         "stage_device_address": "asyncroscopy/stage/livedrift",
@@ -678,6 +714,7 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                     # The YAML AFM twin below, mapped through the map section of its YAML file, for test_map_profiles.py.
                     "name": "asyncroscopy/mapper/afm",
                     "properties": {
+                        "sample_device_address": "asyncroscopy/sample/mapping",
                         "instrument_profile": "yaml",
                         "microscope_device_address": "asyncroscopy/afm/default",
                         "stage_device_address": "",
@@ -828,6 +865,7 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
         },
     ]
 
+    refuse_dangling_device_addresses(devices_info)
     # Keep one in-process context for the whole session. Starting multiple
     # in-process Tango contexts in one interpreter can segfault in PyTango.
     ctx = MultiDeviceTestContext(devices_info, process=False, timeout=60)

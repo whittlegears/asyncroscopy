@@ -36,7 +36,9 @@ jobs:
 
       - name: Install dependencies
         # The agent and ollama extras carry the agent code's dependencies; without them those tests cannot import.
-        run: uv sync --extra dev --extra agent --extra ollama --python 3.12
+        # --locked: install exactly uv.lock, and fail if it no longer matches pyproject.toml. Without it a stale lock
+        # is re-resolved on the runner, so CI tests whatever was released that day instead of what was committed.
+        run: uv sync --locked --extra dev --extra agent --extra ollama --python 3.12
 
       # - name: Lint with ruff
       #   run: uv run ruff check .
