@@ -121,3 +121,25 @@ def for_model(name: str, patterns: Iterable[str], lists: ToolLists | None = None
     """Whether a tool named ``name`` goes to the model under ``patterns`` (never one of the profile's not_for_models)."""
     hidden = (lists or tool_lists()).not_for_models
     return name not in hidden and any(_matches(name, p) for p in patterns)
+
+
+CALL_TOOL = "call_tool"
+
+
+def called_tool(name: str | None, arguments: dict | None) -> tuple[str, dict]:
+    """The tool a call runs and its arguments: for call_tool, the tool it names and that tool's arguments; for any
+    other tool, the tool itself. Every check that goes by a tool's name reads it through this."""
+    arguments = dict(arguments or {})
+    if name != CALL_TOOL:
+        return str(name or ""), arguments
+    inner = arguments.get("arguments")
+    return str(arguments.get("name") or ""), dict(inner) if isinstance(inner, dict) else {}
+
+
+def calls_in(message: object) -> list[dict]:
+    """A message's tool calls, each as the tool it runs (``called_tool``): what a check reading the history goes by."""
+    found = []
+    for call in getattr(message, "tool_calls", None) or []:
+        name, arguments = called_tool(call.get("name"), call.get("args"))
+        found.append({**call, "name": name, "args": arguments})
+    return found

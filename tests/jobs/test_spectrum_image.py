@@ -141,7 +141,7 @@ def test_autoscript_saves_the_vendors_file_and_names_it(tmp_path, monkeypatch):
 
     device = types.SimpleNamespace(
         _microscope=types.SimpleNamespace(analysis=types.SimpleNamespace(eds=Eds())), _detector_proxies={}, acquisition_save_directory=str(tmp_path),
-        _beam_restored=contextlib.nullcontext, _frame_attrs=lambda points, dwell, region: {}, instrument_id="asyncroscopy/test/autoscript",
+        _beam_restored=contextlib.nullcontext, scan_frame_attrs=lambda points, dwell, region: {}, assert_beam_held=lambda: None, instrument_id="asyncroscopy/test/autoscript",
     )
     key = auto_script.AutoScriptMicroscope._acquire_spectrum_image(device, 8, 2e-3)
     assert key.endswith(".emd") and Path(key).read_bytes() == b"emd" and calls[0][:2] == (2e-3, 8)

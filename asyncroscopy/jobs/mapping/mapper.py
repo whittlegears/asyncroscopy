@@ -125,6 +125,7 @@ class Mapper(JobDevice):
                 stage_device_address=self.stage_device_address,
                 max_drift_m_per_s=float(self.max_drift_m_per_s),
                 stage_timeout_s=float(self.stage_timeout_s),
+                step_timeout_s=float(self.step_timeout_s),
                 simulated=self._stack_simulated(),
                 profile=self._profile_settings(cls.settings),
             )
@@ -218,7 +219,7 @@ class Mapper(JobDevice):
         profile = self.profile()
         shift = profile.image_shift_target(name, arguments)
         if shift is not None:
-            return live_drift.check_shift(job, shift)
+            return live_drift.check_shift(job, profile.shift_on_stage(job, shift))
         plan = job["resolved_plan"]
         target = profile.move_target(plan, name, arguments)
         if target is None:

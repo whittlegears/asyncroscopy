@@ -21,8 +21,10 @@ scanning_electron_microscope/map_profile.py.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
+import numpy as np
 import tango
 
 from asyncroscopy.jobs.mapping.plan import stated_dose
@@ -64,11 +66,40 @@ class ScanningBeamProfile(InstrumentProfile):
         """How far the instrument lets the image move without the stage (its max_image_shift)."""
         return float(self.instrument().read_attribute("image_shift_limit_m").value)
 
+    def scan_to_stage(self, job: dict) -> np.ndarray:
+        """The instrument's scan-to-stage transform (get_parameters scan_to_stage), read once per job and kept with it,
+        so a shift it sets and the shift it puts back use the same one. Refused when the instrument does not know it."""
+        if job.get("scan_to_stage") is None:
+            parameters, failure = self._parameters()
+            matrix = parameters.get("scan_to_stage") if "scan_to_stage" in parameters else np.eye(2).tolist()
+            if matrix is None:
+                raise ValueError(f"the image shift cannot be placed on the stage: {parameters.get('scan_to_stage_reason') or failure}")
+            job["scan_to_stage"] = {"matrix": [[float(v) for v in row] for row in matrix], "source": parameters.get("scan_to_stage_source", "assumed")}
+        return np.asarray(job["scan_to_stage"]["matrix"], dtype=np.float64)
+
+    def check_tracking(self, p: dict) -> None:
+        """Live drift tracking on a real instrument needs a measured scan_to_stage: a transform only seeded from the
+        scan rotation has not had its axes and signs checked, and a wrong one adds to the drift instead of cancelling it."""
+        if self.ctx.settings.simulated:
+            return
+        parameters, failure = self._parameters()
+        source = parameters.get("scan_to_stage_source")
+        if source != "calibrated":
+            why = parameters.get("scan_to_stage_reason") or failure or f"the transform is only {source or 'unknown'}"
+            raise ValueError(f"live drift tracking on this instrument needs its measured scan_to_stage property ({why}); "
+                             "measure it and set it, or resend the plan without drift.track")
+
+    def shift_on_stage(self, job: dict, raw: list[float]) -> list[float]:
+        return (self.scan_to_stage(job) @ np.asarray([float(raw[0]), float(raw[1])])).tolist()
+
     def get_image_shift(self, job: dict) -> list[float]:
-        return [float(v) for v in list(self.instrument().get_image_shift())[:2]]
+        """The image shift as it moves the field on the stage [x, y] (m)."""
+        return self.shift_on_stage(job, list(self.instrument().get_image_shift())[:2])
 
     def set_image_shift(self, job: dict, xy: list[float]) -> None:
-        self.instrument().set_image_shift([float(xy[0]), float(xy[1])])
+        """Move the field by ``xy`` on the stage (m): the instrument's shift that gives it."""
+        raw = np.linalg.solve(self.scan_to_stage(job), np.asarray([float(xy[0]), float(xy[1])]))
+        self.instrument().set_image_shift([float(raw[0]), float(raw[1])])
 
     def example_plan(self, request: str) -> dict | None:
         if '"zoom"' in request:
@@ -250,8 +281,7 @@ class ScanningBeamProfile(InstrumentProfile):
         scan.dwell_time = float(plan["dwell_s"])
         scan.scan_region = [0.0, 0.0, 1.0, 1.0]
         microscope.set_fov(float(plan["fov_m"]))
-        current = list(microscope.get_stage())
-        job.setdefault("pose", {"z": float(plan.get("z_m", current[2])), "alpha": float(current[3]), "beta": float(current[4])})
+        job.setdefault("pose", {"z": float(plan["z_m"]) if plan.get("z_m") is not None else None, "alpha": None, "beta": None})
         self._setup_extras(job, plan)
         # The beam stays blanked between tiles. acquire_tile unblanks it only while acquiring.
         microscope.blank_beam()
@@ -263,12 +293,24 @@ class ScanningBeamProfile(InstrumentProfile):
         self.instrument().blank_beam()
 
     def move(self, job: dict, x: float, y: float) -> bool:
+        """Move to (x, y). The plan's z_m is sent when it has one; every other axis is NaN, so the stage leaves it
+        where it is and an x/y step never takes the path that changes z or a tilt."""
         pose = job["pose"]
         # A move already under way from just before the job started would make this one refused.
         if not self.ctx.wait_for_stage(job):
             return False
-        self.instrument().move_stage([x, y, pose["z"], pose["alpha"], pose["beta"]])
+        axes = [math.nan if pose.get(axis) is None else float(pose[axis]) for axis in ("z", "alpha", "beta")]
+        self.ctx.proxy(self.ctx.settings.microscope_device_address, timeout_s=self.stage_call_timeout_s()).move_stage([x, y, *axes])
         return self.ctx.wait_for_stage(job)
+
+    def stage_call_timeout_s(self) -> float:
+        """How long the Mapper waits for one move_stage: the instrument's own stage timeout (stage_call_timeout_s),
+        which a move may use in full, plus the Mapper's step_timeout_s for the rest of the command."""
+        step = float(self.ctx.settings.step_timeout_s)
+        try:
+            return float(self.instrument().read_attribute("stage_call_timeout_s").value) + step
+        except (tango.DevFailed, AttributeError, TypeError, ValueError):
+            return step
 
     def stage_reported(self, job: dict) -> list[float]:
         return [float(v) for v in self.instrument().get_stage()]

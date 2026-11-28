@@ -107,6 +107,8 @@ def test_stop_process_graceful_and_force(tmp_path, monkeypatch):
             return FakePopenResult()
 
         monkeypatch.setattr(process_manager.subprocess, "Popen", mock_popen)
+        monkeypatch.setattr(process_manager.subprocess, "run", lambda cmd, **kwargs: taskkill_calls.append(cmd))
+        monkeypatch.setattr(process_manager.os, "kill", lambda pid, sig: signals.append((pid, sig)))
 
     proc = ManagedProcess("test_key", "Test Label", FakeProcess(), ["cmd"])
     manager.active_processes.append(proc)
@@ -123,6 +125,7 @@ def test_stop_process_graceful_and_force(tmp_path, monkeypatch):
         assert (12345, signal.SIGTERM) in signals
         assert (12345, signal.SIGKILL) in signals
     else:
+        assert signals == [(12345, signal.CTRL_BREAK_EVENT)]  # asked first, so the server's delete_device runs
         assert taskkill_calls == [["taskkill", "/F", "/T", "/PID", "12345"]]
 
 

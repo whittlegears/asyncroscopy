@@ -41,7 +41,8 @@ from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_co
 from asyncroscopy.mcp.limits import Limits
 from asyncroscopy.mcp.interceptors import Call, Interceptor, run_call
 from asyncroscopy.safety.permissions import default_approval_ttl_s
-from asyncroscopy.safety.policy import check_overrides, hard_blocked, is_envelope_device, is_probe_device, is_read_only, is_stem_device, operator_only
+from asyncroscopy.safety.policy import (check_command_entries, check_overrides, hard_blocked, is_envelope_device, is_probe_device, is_read_only,
+                                         is_stem_device, names_command, operator_only)
 from asyncroscopy.trace.clock import InstrumentClock
 from asyncroscopy.trace.writer import ToolCallLog, TraceWriter
 
@@ -165,8 +166,8 @@ class MCPServer:
             name=name, endpoint_role=endpoint_role, data_device_address=data_device_address,
             risk_overrides=check_overrides(risk_overrides),
             auto_routine=None if auto_routine is None else dict(auto_routine), urls=endpoint_urls(urls),
-            needs_approval={key: list(value) for key, value in needs_approval.items()},
-            permissions_file=permissions_file or str(settings.get().permissions_file), approval_ttl_s=float(approval_ttl_s),
+            needs_approval=check_command_entries(needs_approval),
+            permissions_file=str(Path(permissions_file or settings.get().permissions_file).resolve()), approval_ttl_s=float(approval_ttl_s),
             job_limits=limits, trace_follow=list(trace_follow or ([str(Path(trace_path).parent)] if trace_path else [])),
             verbose=verbose, auth=auth, agent_profile=agent_profile or None,
         )
@@ -179,7 +180,9 @@ class MCPServer:
         self.auth = None  # set at the end of __init__
         self.blocked_classes = list(blocked_classes)
         self._blocked_classes_normalized = {cls_name.lower() for cls_name in self.blocked_classes}
-        self.include_only_functions = list(include_only_functions) if include_only_functions else []
+        self.include_only_functions = check_command_entries({"*": list(include_only_functions or [])}, "include_only_functions")["*"]
+        if any(e.startswith("@") for e in self.include_only_functions):
+            raise ValueError("include_only_functions lists commands by name or Class.command glob; selectors such as @acts belong in needs_approval")
         self.verbose = verbose
         self.endpoint_role = endpoint_role
         self.tool_log = ToolCallLog(tool_log_path) if tool_log_path else None
@@ -400,9 +403,8 @@ class MCPServer:
                 return False
         if self.endpoint_role == "operator" and hard_blocked(dev_class, command_name):
             return False
-        qualified = f"{dev_class}.{command_name}"
         allowed = self.include_only_functions
-        return not allowed or command_name in allowed or qualified in allowed or any(item.endswith(f".{command_name}") for item in allowed)
+        return not allowed or names_command({"*": allowed}, dev_class, command_name)
 
     @staticmethod
     def _attribute(dev: DeviceProxy, name: str) -> str | None:
@@ -615,9 +617,25 @@ class MCPServer:
             hidden = hidden or ("." in pattern and operator_only(*pattern.split(".", 1)))
             if not hidden and not any(fnmatchcase(t.name.lower(), p) or fnmatchcase(f"{t.dev_class}.{t.command}".lower(), p) for t in devices):
                 found.append(f"risk override {pattern!r} matches no command; write it as Class.command or a tool name such as {example}")
+        found += self._unheld_warnings(devices)
         self.risk_warnings = found
         for line in found + self.discovery_warnings:
             print(f"[safety] {line}")
+
+    def _unheld_warnings(self, devices: list[ToolDescriptor]) -> list[str]:
+        """On the agent endpoint, a class mcp.needs_approval names whose other high-risk commands still run at once: a
+        list by name misses the commands a device gains later (@high holds them all)."""
+        if self.endpoint_role != "agent":
+            return []
+        rules = self.config.needs_approval
+        found = []
+        for dev_class in sorted(c for c in rules if c != "*"):
+            unheld = sorted(t.command for t in devices if t.dev_class == dev_class and t.risk == "high" and t.acts and t.command
+                            and not names_command(rules, dev_class, t.command, t.acts, t.risk) and not hard_blocked(dev_class, t.command))
+            if unheld:
+                found.append(f"needs_approval holds some {dev_class} commands but not its high-risk {', '.join(unheld)}; "
+                             f"list them too, or write {dev_class}: [\"@high\"]")
+        return found
 
     def _report_fallbacks(self) -> None:
         """Record which commands declare no risk, so the name rules decided it (endpoint_info and tests read it)."""
@@ -628,10 +646,12 @@ class MCPServer:
         self.risk_fallbacks = {prefix: sorted(commands) for prefix, commands in sorted(fallbacks.items())}
 
     def _natives(self) -> list[tuple[Any, Callable]]:
-        """(component, tool) for each native tool this endpoint offers, in registration order."""
+        """(component, tool) for each native tool this endpoint offers, in registration order. The monitor endpoint
+        offers none that acts, whatever component offers it."""
         found: list[tuple[Any, Callable]] = []
         for component in self.components:
-            found += [(component, t) for t in component.natives()]
+            found += [(component, t) for t in component.natives()
+                      if self.endpoint_role != "monitor" or not describe_native(getattr(t, "__name__", getattr(t, "name", ""))).acts]
             if component is self.data:
                 found.append((self, self.list_devices))
         return found
@@ -657,7 +677,7 @@ class MCPServer:
         for component, native_tool in natives:
             name = getattr(native_tool, "__name__", getattr(native_tool, "name", ""))
             description = getattr(component, "description_of", lambda _n: None)(name)
-            self.descriptors[name] = describe_native(name)
+            self.descriptors[name] = describe_native(name, operator_only=name in getattr(component, "operator_only_natives", ()))
             added = self.mcp.add_tool(Tool.from_function(native_tool, description=description, annotations=_annotations(self.descriptors[name].acts)))
             if isinstance(added, Tool):
                 self.registered[added.name] = added

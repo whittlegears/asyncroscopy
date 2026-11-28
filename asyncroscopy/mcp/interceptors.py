@@ -10,7 +10,7 @@ builds a ``Call`` and runs the interceptors that apply to the tool (``applies``)
 3. ``after_call`` of each, last to first. One may return a new result (a picture added to an
    acquisition's key) and, when it changes the reply itself, set ``call.reply`` (what is logged).
 4. ``on_error`` of each, last to first, when the command or an ``after_call`` raised: one may return
-   another exception to raise in its place.
+   another exception to raise in its place. A ``before_call`` that raised is told to each too, and raised unchanged.
 
 The components add theirs (``asyncroscopy.mcp.components``); envelope-only ones apply only to job devices.
 """
@@ -75,11 +75,17 @@ class Interceptor:
 
 
 def run_call(call: Call, interceptors: list[Interceptor], invoke: Callable[[tuple], Any]) -> Any:
-    """Run one call through ``interceptors`` around ``invoke`` (the device command, JSON-safe reply)."""
-    for interceptor in interceptors:
-        reply = interceptor.before_call(call)
-        if reply is not None:
-            return reply
+    """Run one call through ``interceptors`` around ``invoke`` (the device command, JSON-safe reply). A ``before_call``
+    that refuses by raising is told to every ``on_error`` (so the refusal is logged and traced) and raised as it is."""
+    try:
+        for interceptor in interceptors:
+            reply = interceptor.before_call(call)
+            if reply is not None:
+                return reply
+    except Exception as exc:
+        for interceptor in reversed(interceptors):
+            interceptor.on_error(call, exc)
+        raise
     try:
         result = call.reply = invoke(call.call_args)
         for interceptor in reversed(interceptors):

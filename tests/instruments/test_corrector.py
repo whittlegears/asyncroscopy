@@ -78,3 +78,20 @@ def test_ceos_netstring_receiver_handles_fragmented_payload():
     socket = FragmentedSocket([raw[:3], raw[3:9], raw[9:]])
 
     assert CEOSCorrector._recv_netstring(socket) == raw
+
+
+def test_the_ceos_corrector_sends_no_correction_until_its_writes_are_allowed():
+    from types import SimpleNamespace
+
+    sent = []
+    device = SimpleNamespace(allow_writes=False, _call=lambda method, params=None: sent.append((method, params)) or "{}")
+    device._correct_aberration = lambda name, values: CEOSCorrector._correct_aberration(device, name, values)
+    for write in (CEOSCorrector._correct_aberration, CEOSCorrector._correct):
+        with pytest.raises(tango.DevFailed) as refused:
+            write(device, "C1", [1e-9])
+        assert refused.value.args[0].reason == "CorrectorWritesOff"
+    assert not sent
+    device.allow_writes = True
+    CEOSCorrector._correct_aberration(device, "C1", [1e-9])
+    assert sent == [("correctAberration", {"name": "C1", "value": [1e-9]})]
+    assert CEOSCorrector.TangoClassClass.device_property_list["allow_writes"][2] is False

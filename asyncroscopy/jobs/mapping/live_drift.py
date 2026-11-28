@@ -83,6 +83,7 @@ def resolve(p: dict, profile: InstrumentProfile, tile_size_m: tuple[float, float
             f"cannot apply ({profile.doc}). Nothing was run; resend the plan without drift.track (the stitch still fits drift after the map)"
         )
     get_tracker(str(drift["tracker"]))  # raises for an unknown tracker
+    profile.check_tracking(p)
     if tiles < 2 or float(p["overlap"]) <= 0:
         raise ValueError("live drift tracking measures drift where neighbouring tiles overlap: it needs at least 2 tiles and overlap > 0")
     spec = importlib.util.find_spec("pyTEMlib")

@@ -20,7 +20,6 @@ import contextlib
 import json
 import math
 import time
-from pathlib import Path
 
 import numpy as np
 import tango
@@ -63,7 +62,6 @@ try:
 except ImportError:
     _AUTOSCRIPT_AVAILABLE = False
 
-AUTOSCRIPT_STEM_OUTPUT_DIRECTORY = Path(r"Y:\AutoScript TEM")
 # The screen current calibration steps the monochromator focus through this series in V.
 # It waits this long at each step for the current to settle.
 SCREEN_CALIBRATION_FOCUS_V = (10.0, 150.0, 15)
@@ -180,7 +178,6 @@ class AutoScriptMicroscope(ElectronMicroscope):
         # behind a long command. Every other hardware call goes through hardware_call and takes the command lock of the base.
         super()._init_device_attributes()
         self._blank_client = None  # a second AutoScript connection, used only to blank the beam
-        self._blank_count = 0  # counts blank_beam calls so that a running 4D-STEM scan stops when it changes
         self._connected_versions = None  # what _versions read when Connect last reached AutoScript
 
     def _connect(self):
@@ -263,16 +260,22 @@ class AutoScriptMicroscope(ElectronMicroscope):
     # ------------------------------------------------------------------
 
     def read_acceleration_voltage(self) -> float:
-        """Accelerating voltage in volts."""
+        """Accelerating voltage in volts; the last reading while a command holds the instrument."""
         if self._microscope is None:
             return float("nan")
-        return self._microscope.source.acceleration_voltage.value
+        return self._locked_read("acceleration_voltage", lambda: self._microscope.source.acceleration_voltage.value, lambda: float("nan"))
 
     def read_camera_length(self) -> float:
-        """Camera length in meters (only meaningful in DIFFRACTION mode)."""
+        """Camera length in meters (only meaningful in DIFFRACTION mode); the last reading while a command holds the instrument."""
         if self._microscope is None:
             return float("nan")
-        return self._microscope.optics.camera_length.value.calibrated
+        return self._locked_read("camera_length", lambda: self._microscope.optics.camera_length.value.calibrated, lambda: float("nan"))
+
+    keeps_nan_axes = True
+
+    def _scan_rotation_rad(self) -> float:
+        """The scan rotation AutoScript reports (rad)."""
+        return float(self._microscope.optics.scan_rotation)
 
     # ------------------------------------------------------------------
     # Internal acquisition helpers
@@ -296,7 +299,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
         unknown = [d for d in detector_list if d not in offered]
         if unknown:
             raise ValueError(f"no scanning detector {unknown} on this microscope; it offers {offered} (get_detectors); nothing was acquired")
-        attrs = self._frame_attrs(imsize, dwell_time, scan_region)  # read before the frame so they say where and how it is taken
+        attrs = self.scan_frame_attrs(imsize, dwell_time, scan_region)  # read before the frame so they say where and how it is taken
         settings = StemAcquisitionSettings(dwell_time=dwell_time, detector_types=detector_list, size=imsize, region=Region(RegionCoordinateSystem.RELATIVE, Rectangle(*scan_region)))
         with self._beam_restored():
             adorned = self._microscope.acquisition.acquire_stem_images_advanced(settings)
@@ -305,26 +308,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
         data_server = self._detector_proxies.get("data")
         return save_acquisition(self, data_server, "stem_image", detector_list, adorned, dataset_attrs=attrs, output_format=output_format)
 
-    def _frame_attrs(self, imsize: int, dwell_time: float, scan_region: list[float]) -> dict:
-        """What a saved frame records about where and how it was taken (the dose ledger reads it). A stage or field of
-        view that cannot be read is said in "frame_attrs_error", and the frame is then not in the ledger."""
-        try:
-            stage = [float(v) for v in self._get_stage()]
-            fov = float(self._get_fov())
-            current = self.beam_current_fields()
-        except Exception as exc:
-            return {"frame_attrs_error": f"{type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"}
-        try:  # The centre of the field is the stage plus this shift. A frame without it is placed as if the shift were zero.
-            shift = {"image_shift_m": [float(v) for v in self._get_image_shift()][:2]}
-        except Exception as exc:
-            self.debug_stream(f"frame recorded without image_shift_m: {exc}")
-            shift = {}
-        return {
-            "stage_reported_m": stage, "fov_m": fov, "pixel_size_m": fov / int(imsize), "dwell_time_s": float(dwell_time),
-            "scan_region": list(scan_region), **shift,
-            **{k: v for k, v in current.items() if k in ("beam_current_pa", "beam_current_source")},
-        }
-
+    CAMERA_DOSE = "a camera frame: the illuminated area is not known here, so its dose is not in the ledger"
 
     def _acquire_camera_image(
         self,
@@ -352,6 +336,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
             fixed_readout_area=fixed_readout_area,
             frame_combining=frame_combining,
         )
+        attrs = self.frame_attrs(dose_not_recorded=self.CAMERA_DOSE)
         with self._beam_restored():
             adorned = self._microscope.acquisition.acquire_camera_image_advanced(settings)
         data_server = self._detector_proxies.get("data")
@@ -361,43 +346,11 @@ class AutoScriptMicroscope(ElectronMicroscope):
             "camera_image",
             str(detector),
             adorned,
+            dataset_attrs=attrs,
             output_format=output_format,
         )
 
 
-    # the following file is COMPLETELY CORRECT, except the AutoScript acquire_stem_data_advanced is currently trash.
-    # it only records the origin corner of the camera, which is covered by the HAADF and ureachable at short camera lengths.
-    # waiting on an email back with a fix. -Austin Houston, Aug 11th 2026
-    '''
-    def _acquire_scanned_data_advanced(self, imsize: int, dwell_time: float, detector: str, scan_region: list[float]) -> str:
-        """Acquire AutoScript 4D-STEM data and return its registered HDF5 key."""
-        data_server = self._detector_proxies.get("data")
-        if not AUTOSCRIPT_STEM_OUTPUT_DIRECTORY.is_dir():
-            raise FileNotFoundError(f"AutoScript STEM output directory is not readable: {AUTOSCRIPT_STEM_OUTPUT_DIRECTORY}")
-
-        files_before = set(AUTOSCRIPT_STEM_OUTPUT_DIRECTORY.glob("*.mrc"))
-        region = Region(RegionCoordinateSystem.RELATIVE, Rectangle(*scan_region))
-        settings = StemDataSettings(dwell_time=dwell_time, detector_types=[CameraType.BM_CETA], size=imsize, region=region)
-        self._microscope.acquisition.acquire_stem_data_advanced(settings)
-        for _ in range(11):
-            new_files = set(AUTOSCRIPT_STEM_OUTPUT_DIRECTORY.glob("*.mrc")) - files_before
-            if new_files:
-                break
-            time.sleep(0.5)
-
-        if len(new_files) != 1:
-            raise RuntimeError(f"Expected one new AutoScript MRC file, found {len(new_files)}")
-
-        source_path = new_files.pop()
-        request = {
-            "source_path": str(source_path),
-            "detector": detector,
-            "scan_shape": [int(imsize), int(imsize)],
-            "dwell_time": float(dwell_time),
-            "scan_region": list(scan_region),
-        }
-        return data_server.copy_and_register_remote_file(json.dumps(request))
-        '''
 
     def _acquire_scanned_data_advanced(self, imsize: int, dwell_time: float, detector: str, scan_region: list[float]) -> str:
         """Acquire 4D-STEM data by placing the probe and recording one Ceta image per scan point.
@@ -407,6 +360,9 @@ class AutoScriptMicroscope(ElectronMicroscope):
         the call is blanked again after every frame, so it is off while the probe moves; a blank_beam from any
         client during the scan (an e-stop) stops it before the next frame.
         """
+        if not self._is_stem():
+            raise ValueError(f"4D-STEM places the probe, so it runs in STEM mode only; the microscope reports {self._microscope.optics.optical_mode}. "
+                             "Switch to STEM at the console; nothing was acquired")
         left, top, width, height = (float(v) for v in scan_region)  # checked by the base before it got here
         scan_size = int(imsize)
         if scan_size > int(self.max_4dstem_imsize):
@@ -422,6 +378,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
         y_positions = top + (np.arange(scan_size) + 0.5) * height / scan_size
         camera_detector = {"flucam": "Flucam", "bm-ceta": "BM-Ceta"}.get(detector.lower(), detector)
         settings = CameraAcquisitionSettings(camera_detector=camera_detector, size=256, exposure_time=exposure_time, fixed_readout_area="Half")
+        frame = self.scan_frame_attrs(scan_size, exposure_time, [left, top, width, height], positions=scan_size)
         starting_beam_position = self._microscope.optics.paused_scan_beam_position
         blanks_before = self._blank_count
         frames = []
@@ -439,8 +396,8 @@ class AutoScriptMicroscope(ElectronMicroscope):
             self._microscope.optics.paused_scan_beam_position = starting_beam_position
 
         stem_data = np.stack(frames).reshape(scan_size, scan_size, 256, 256)
-        attrs = {"scan_shape": [scan_size, scan_size], "diffraction_shape": [256, 256], "dwell_time": float(dwell_time),
-                 "exposure_time": exposure_time, "scan_region": [left, top, width, height], "readout_area": "Half"}
+        attrs = {**frame, "scan_shape": [scan_size, scan_size], "diffraction_shape": [256, 256], "dwell_time": float(dwell_time),
+                 "exposure_time": exposure_time, "readout_area": "Half"}
         data_server = self._detector_proxies.get("data")
         return save_acquisition(self, data_server, "stem_data", camera_detector, stem_data, dataset_name="stem_data", dataset_attrs=attrs)
 
@@ -452,10 +409,20 @@ class AutoScriptMicroscope(ElectronMicroscope):
         settings.shaping_time = 3e-6
         settings.exposure_time = exposure_time
         settings.exposure_time_type = ExposureTimeType.LIVE_TIME
+        attrs = self._spot_attrs(exposure_time)
         with self._beam_restored():
             spectrum = self._microscope.analysis.eds.acquire_spectrum(settings)
         data_server = self._detector_proxies.get("data")
-        return save_acquisition(self, data_server, "spectrum", detector_name, spectrum, dataset_name="spectrum")
+        return save_acquisition(self, data_server, "spectrum", detector_name, spectrum, dataset_name="spectrum", dataset_attrs=attrs)
+
+    def _spot_attrs(self, seconds: float, **fields) -> dict:
+        """``frame_attrs`` for a spectrum with the beam parked where place_beam left it, for ``seconds``."""
+        try:
+            position = self._microscope.optics.paused_scan_beam_position
+            spot = {"beam_position": [float(position.x), float(position.y)]}
+        except Exception as exc:
+            spot = {"frame_attrs_error": f"the parked beam position could not be read: {type(exc).__name__}: {exc}"}
+        return {**self.frame_attrs(real_time_s=float(seconds), **fields), **spot}
 
     def _acquire_spectrum_image(self, points: int, exposure_time: float) -> str:
         """The client's own spectrum image. It comes as a Velox .emd file of X-ray events, kept as it is: its key is the
@@ -466,11 +433,13 @@ class AutoScriptMicroscope(ElectronMicroscope):
         settings.shaping_time = 3e-6
         settings.dwell_time = float(exposure_time)
         settings.size = int(points)
+        attrs = self.scan_frame_attrs(points, float(exposure_time), [0.0, 0.0, 1.0, 1.0])
         with self._beam_restored():
             spectrum_image = self._microscope.analysis.eds.acquire_spectrum_image(settings)
+        self.assert_beam_held()
         path = acquisition_filename(self, "spectrum_image", "eds", self._detector_proxies.get("data"), extension="emd")
         spectrum_image.save(str(path))
-        return record_vendor_file(self, path, self._frame_attrs(points, float(exposure_time), [0.0, 0.0, 1.0, 1.0]))
+        return record_vendor_file(self, path, attrs)
 
     def _detectors(self) -> dict:
         """The detectors AutoScript reports (DetectorType, CameraType, EdsDetectorType and EelsDetectorType values),
@@ -523,7 +492,6 @@ class AutoScriptMicroscope(ElectronMicroscope):
         AutoScript connection, so it does not wait for a running acquisition or stage move; it also tells a running
         4D-STEM scan to stop."""
         self._client("blank_beam")
-        self._blank_count += 1
         self._blank_now()
 
     def _blank_now(self) -> None:
@@ -809,12 +777,12 @@ class AutoScriptMicroscope(ElectronMicroscope):
         return json.dumps(status)
 
     def _move_stage(self, position) -> None:
-        """Move stage to [x, y, z, alpha, beta], with x/y/z in meters and tilts in degrees."""
+        """Move stage to [x, y, z, alpha, beta], with x/y/z in meters and tilts in degrees; NaN leaves an axis where it is."""
         target = [float(v) for v in position]
         if len(target) != 5:
             raise ValueError("Stage position must have 5 values: [x, y, z, alpha, beta]")
-        if not all(math.isfinite(v) for v in target):
-            raise ValueError(f"Stage position must be finite numbers, got {target}")
+        if any(math.isinf(v) for v in target) or all(math.isnan(v) for v in target):
+            raise ValueError(f"Stage position must be numbers, or NaN for an axis left where it is, got {target}")
         stage_proxy = self._detector_proxies.get("stage")
         if stage_proxy is None:
             raise ValueError("no STAGE device is configured (stage_device_address): it checks the travel limits, so moves go through it")
@@ -857,7 +825,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
         with self._beam_restored():
             frames = self._microscope.acquisition.acquire_camera_series_advanced(settings, int(length))
         series = np.stack([np.asarray(frame.data) for frame in frames])
-        attrs = {"length": int(length), "exposure_time": float(exposure_time), "readout_area": str(fixed_readout_area), "frame_combining": int(frame_combining)}
+        attrs = {**self.frame_attrs(dose_not_recorded=self.CAMERA_DOSE), "length": int(length), "exposure_time": float(exposure_time), "readout_area": str(fixed_readout_area), "frame_combining": int(frame_combining)}
         return save_acquisition(self, self._detector_proxies.get("data"), "camera_series", camera_detector, series, dataset_name="camera_series", dataset_attrs=attrs)
 
     def _eels_detector(self, detector: str) -> str:
@@ -868,21 +836,24 @@ class AutoScriptMicroscope(ElectronMicroscope):
 
     def _acquire_eels_spectra(self, detector: str, exposure_time: float) -> str:
         settings = EelsAcquisitionSettings(eels_detector=self._eels_detector(detector), eels_exposure_settings=[EelsExposureSettings(exposure_time=exposure_time)])
+        attrs = self._spot_attrs(exposure_time, exposure_time=float(exposure_time))
         with self._beam_restored():
             spectra = self._microscope.analysis.eels.acquire_spectra(settings)
         spectra = list(spectra)
         return save_acquisition(self, self._detector_proxies.get("data"), "spectrum", [detector] * len(spectra), [np.asarray(s.data) for s in spectra],
-                                dataset_name="spectrum", dataset_attrs={"exposure_time": float(exposure_time)})
+                                dataset_name="spectrum", dataset_attrs=attrs)
 
     def _acquire_eels_spectrum_image(self, detector: str, exposure_time: float, size: int) -> str:
         """Like the EDS spectrum image: the client's file is kept as it is, and its key is the file's path."""
         settings = EelsSpectrumImageSettings(eels_detector=self._eels_detector(detector), eels_exposure_settings=[EelsExposureSettings(exposure_time=exposure_time)],
                                              size=int(size))
+        attrs = self.scan_frame_attrs(size, float(exposure_time), [0.0, 0.0, 1.0, 1.0])
         with self._beam_restored():
             spectrum_image = self._microscope.analysis.eels.acquire_spectrum_image(settings)
+        self.assert_beam_held()
         path = acquisition_filename(self, "spectrum_image", "eels", self._detector_proxies.get("data"), extension="emd")
         spectrum_image.save(str(path))
-        return record_vendor_file(self, path, self._frame_attrs(size, float(exposure_time), [0.0, 0.0, 1.0, 1.0]))
+        return record_vendor_file(self, path, attrs)
 
     def _set_projector_mode(self, mode: str) -> None:
         modes = {m.lower(): m for m in (ProjectorMode.IMAGING, ProjectorMode.DIFFRACTION)}

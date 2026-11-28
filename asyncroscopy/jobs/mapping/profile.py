@@ -112,6 +112,7 @@ class MapSettings:
     stage_device_address: str = ""
     max_drift_m_per_s: float = 5e-11
     stage_timeout_s: float = 600.0
+    step_timeout_s: float = 120.0
     simulated: bool = False
     profile: Mapping[str, Any] = field(default_factory=dict)
 
@@ -189,8 +190,11 @@ class MapContext:
         while True:
             try:
                 moving = bool(instrument.read_attribute("stage_moving").value)
-            except tango.DevFailed:  # this instrument's move returns only on arrival
-                return True
+            except tango.DevFailed as exc:
+                if returns_on_arrival(exc):
+                    return True
+                raise RuntimeError(f"whether the stage is still moving could not be read ({exc.args[0].desc.strip()[:200] if exc.args else exc}); "
+                                   "the job stops rather than act on a stage that may be moving") from exc
             if not moving:
                 return True
             if self.aborting(job):
@@ -198,6 +202,15 @@ class MapContext:
             if time.monotonic() > deadline:
                 raise RuntimeError(f"the stage still reports stage_moving after {timeout:g} s (stage_timeout_s); check the stage, then resume the job")
             time.sleep(STAGE_POLL_S)
+
+
+ARRIVAL_ONLY_REASONS = frozenset({"UnsupportedCommand", "API_AttrNotFound"})
+
+
+def returns_on_arrival(error: tango.DevFailed) -> bool:
+    """True when a stage_moving read failed because the instrument has none (its moves return only on arrival),
+    not because it could not answer."""
+    return bool(error.args) and str(error.args[0].reason) in ARRIVAL_ONLY_REASONS
 
 
 class InstrumentProfile:
@@ -357,8 +370,15 @@ class InstrumentProfile:
     image_shift_limit_m: float | None = None
     image_shift_commands: tuple = ()
 
+    def check_tracking(self, p: dict) -> None:
+        """At reserve, for a plan with live drift tracking: raise ValueError when the image shift cannot be trusted here."""
+
+    def shift_on_stage(self, job: dict, raw: list[float]) -> list[float]:
+        """An image shift the instrument was sent (a dry run records it) as it moves the field on the stage."""
+        return [float(raw[0]), float(raw[1])]
+
     def get_image_shift(self, job: dict) -> list[float]:
-        """The image shift [x, y] in metres now."""
+        """The image shift [x, y] in metres now, as it moves the field on the stage."""
         raise NotImplementedError
 
     def set_image_shift(self, job: dict, xy: list[float]) -> None:

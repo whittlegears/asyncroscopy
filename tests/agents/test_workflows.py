@@ -606,6 +606,18 @@ def test_the_agent_server_runs_workflows_itself_so_no_workflow_server_is_needed(
     assert main(["--name", "a", "--transport", "streamable-http", "--http-host", "0.0.0.0", "--http-port", "8002", "--workflows-hardware"]) == 1
 
 
+def test_the_agent_server_binds_beyond_this_computer_only_when_told_to(monkeypatch, capsys):
+    from asyncroscopy.mcp import agent_mcp_server
+
+    started = []
+    monkeypatch.setattr(agent_mcp_server.AgentMCPServer, "start", lambda self, **kwargs: started.append(kwargs))
+    monkeypatch.setattr(agent_mcp_server, "check_port_free", lambda host, port: None)
+    base = ["--name", "a", "--transport", "streamable-http", "--http-port", "8002", "--no-workflows"]
+    assert agent_mcp_server.main([*base, "--http-host", "0.0.0.0"]) == 1 and "no login" in capsys.readouterr().out
+    assert not started
+    assert agent_mcp_server.main([*base, "--http-host", "0.0.0.0", "--allow-remote-bind"]) == 0 and started[-1]["host"] == "0.0.0.0"
+
+
 # Workflows written by an agent and their approval
 ASKED = "Please create a workflow that takes the tiles of a square and stops, without stitching."
 

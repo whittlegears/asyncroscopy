@@ -230,7 +230,7 @@ class TestAutoScriptMicroscope:
                 self.settings.append(settings)
                 return FakeImage(len(self.positions))
 
-        optics = types.SimpleNamespace(paused_scan_beam_position=[0.1, 0.2])
+        optics = types.SimpleNamespace(paused_scan_beam_position=[0.1, 0.2], optical_mode="Stem")
         acquisition = FakeAcquisition(optics)
         data_server = FakeDataServer(tmp_path)
         microscope = bare_microscope(types.SimpleNamespace(acquisition=acquisition, optics=optics))
@@ -568,12 +568,12 @@ def test_a_hardware_frame_records_what_the_dose_ledger_needs():
     microscope._get_fov = lambda: 2e-7
     microscope._get_image_shift = lambda: [0.0, 0.0]  # unread, it would log through a device Tango never started
     microscope._beam_current = lambda: {"pa": 30.0, "source": "default", "age_s": None, "reason": "not measured"}
-    attrs = microscope._frame_attrs(256, 4e-6, [0.0, 0.0, 1.0, 1.0])
+    attrs = microscope.scan_frame_attrs(256, 4e-6, [0.0, 0.0, 1.0, 1.0])
     assert attrs["pixel_size_m"] == 2e-7 / 256 and attrs["beam_current_source"] == "default"
     entry = exposure_of(attrs)
     assert entry["kind"] == "frame" and entry["current_source"] == "default" and entry["box_m"][0] == pytest.approx(1e-6 - 1e-7)
     microscope._get_fov = lambda: (_ for _ in ()).throw(RuntimeError("optics not answering"))
-    failed = microscope._frame_attrs(256, 4e-6, [0.0, 0.0, 1.0, 1.0])
+    failed = microscope.scan_frame_attrs(256, 4e-6, [0.0, 0.0, 1.0, 1.0])
     assert "optics not answering" in failed["frame_attrs_error"] and exposure_of(failed) is None
 
 
@@ -588,8 +588,12 @@ def test_stop_all_on_a_testing_mode_microscope_reports_the_beam_not_blanked(tang
 
     server = MCPServer("t", "localhost", 0, needs_approval={}, blocked_classes=[], data_device_address="", database=Exported(), verbose=False)
     server.setup(print_summary=False)
-    report = server.estop.stop_all()
+    try:
+        report = server.estop.stop_all()
+    finally:
+        tango.DeviceProxy(Exported.value_string[0]).clear_stop()  # the stop holds the shared device until cleared
     assert report["stopped"] is False
+    assert any(s["tool"].endswith("_stop_beam") for s in report["steps"])  # the e-stop latches the beam (stop_beam declares stop)
     blanks = [s for s in report["steps"] if s["tool"].endswith("_blank_beam")]
     assert blanks and not any(s["ok"] for s in blanks)
     assert any("did not reach the instrument" in s.get("error", "") for s in blanks)

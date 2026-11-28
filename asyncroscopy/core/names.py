@@ -48,6 +48,7 @@ def tool_name(prefix: str, command: str) -> str:
 # A device that implements every one of these runs jobs.
 ENVELOPE_VERBS = frozenset({"reserve", "start", "job_status", "abort", "results", "release"})
 # Job states. A worker owns a job in RUNNING_JOB_STATES. ACTIVE_JOB_STATES adds a reservation
+WORKER_STOP_S = 60.0  # a job device's delete_device waits this long for its workers' on_stop, and a launcher gives it as long to exit
 # not yet started. FINISHED_JOB_STATES never change again.
 RUNNING_JOB_STATES = frozenset({"queued", "running", "aborting", "paused_suspended", "paused"})
 ACTIVE_JOB_STATES = RUNNING_JOB_STATES | {"reserved"}

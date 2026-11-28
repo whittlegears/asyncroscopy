@@ -22,11 +22,13 @@ mcp:
     - DServer
   # Held on the agent endpoint until a person approves the exact call (docs/MCP/permissions.md), unless a person
   # sets a tool otherwise. Init, Kill, RestartServer and Disconnect are never run, whatever is set.
+  # Entries are command names, Class.command globs, or a selector over what each command declares: "@high" holds every
+  # high-risk command of the class, including ones it gains later; "@acts" every command that changes something.
   needs_approval:
     # Every agent configuration holds at least what configs/mcp_dt.yaml holds (tests/agents/test_agent_configs.py).
-    DATA: [configure, copy_and_register_remote_file, reconcile, register_path, start_tiled_server, stop_tiled_server]
-    CEOSCorrector: [correct_aberration, measure_c1a1, acquire_tableau]
-    DigitalTwinCorrector: [correct_aberration, measure_c1a1, acquire_tableau]
+    DATA: ["@high"]
+    CEOSCorrector: ["@high"]
+    DigitalTwinCorrector: ["@high"]
   permissions_file: outputs/permissions/permissions.json
   approval_ttl_s: 600
   include_only_functions: []

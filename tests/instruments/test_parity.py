@@ -78,6 +78,8 @@ class FakeStageProxy:
     _write_position = AutoScriptSTAGE._write_position
     _read_beta_tilt_enabled = AutoScriptSTAGE._read_beta_tilt_enabled
     _check_limits = STAGE._check_limits
+    change_tolerances = STAGE.change_tolerances
+    read_position = STAGE.read_position
     _check_z_and_tilt = STAGE._check_z_and_tilt
     _refuse_if_held = STAGE._refuse_if_held
     read_beta_tilt_enabled = STAGE.read_beta_tilt_enabled
@@ -177,7 +179,7 @@ OUT_OF_RANGE = [
     ("move_stage", [2e-3, 0.0, 0.0, 0.0, 0.0], "specimen.stage.absolute_move"),
     ("move_stage", [0.0, 0.0, 0.0, 50.0, 0.0], "specimen.stage.absolute_move"),
     ("move_stage", [0.0, 0.0], "specimen.stage.absolute_move"),
-    ("move_stage", [NAN, 0.0, 0.0, 0.0, 0.0], "specimen.stage.absolute_move"),
+    ("move_stage", [float("inf"), 0.0, 0.0, 0.0, 0.0], "specimen.stage.absolute_move"),  # NaN is not refused: it leaves that axis
     ("place_beam", [1.5, 0.5], "optics.paused_scan_beam_position"),
 ]
 

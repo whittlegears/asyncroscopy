@@ -185,7 +185,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         doc_in=":param detector_name: Spectrum detector name, e.g. 'eds'.",
         risk="high", role="acquire.spectrum", routine=True,
     )
-    @hardware_call()
+    @hardware_call(acquires=True)
     def acquire_spectrum(self, detector_name: str) -> str:
         """Acquire a single spectrum and return its DATA/Tiled unique id."""
         detector_name = detector_name.lower().strip()
@@ -200,7 +200,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         return self._acquire_spectrum(detector_name, proxy.exposure_time)
 
     @command(dtype_in=int, dtype_out=str, doc_in=":param points: Beam positions per side of the field (2 to the max_spectrum_image_points property).", risk="high", role="acquire.other", routine=True)
-    @hardware_call()
+    @hardware_call(acquires=True)
     def acquire_spectrum_image(self, points: int) -> str:
         """Acquire an EDS spectrum image of points x points positions, at the EDS device's exposure per position, and
         return its DATA/Tiled key. A backend that cannot raises UnsupportedCommand."""
@@ -213,7 +213,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         return self._acquire_spectrum_image(points, proxy.exposure_time)
 
     @command(dtype_out=str, risk="high", role="acquire.other", routine=True)
-    @hardware_call()
+    @hardware_call(acquires=True)
     def acquire_scanned_data_advanced(self) -> str:
         """Trigger an advanced 4D scanned data acquisition with the Ceta camera."""
         scan = self._detector_proxies.get('scan')
@@ -221,7 +221,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         return self._acquire_scanned_data_advanced(scan.imsize, scan.dwell_time, 'BM-Ceta', region)
 
     @command(dtype_out=str, risk="high", role="acquire.image")
-    @hardware_call()
+    @hardware_call(acquires=True)
     def acquire_camera_image(self) -> str:
         """Acquire a camera image using settings from the camera device."""
         camera = self._detector_proxies.get('camera')
@@ -352,7 +352,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
 
     @command(dtype_in=int, dtype_out=str, doc_in=":param length: Number of camera frames (1 to the max_camera_series_frames property, and at most max_camera_series_bytes in all).",
              risk="high", operator_only=True, role="acquire.image")
-    @hardware_call()
+    @hardware_call(acquires=True)
     def acquire_camera_series(self, length: int) -> str:
         """Acquire a series of camera images with the CAMERA device's settings and return its DATA/Tiled key."""
         length = int(length)
@@ -372,7 +372,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
 
     @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"detector": an EELS detector from get_detectors, "exposure_time_s": seconds}.',
              risk="high", operator_only=True, role="acquire.spectrum")
-    @hardware_call()
+    @hardware_call(acquires=True)
     def acquire_eels_spectra(self, request: str) -> str:
         """Acquire EELS spectra with the vendor's EELS detector and return their DATA/Tiled key."""
         fields = _request(request)
@@ -380,7 +380,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
 
     @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"detector": an EELS detector, "exposure_time_s": seconds per point, "size": points per side}.',
              risk="high", operator_only=True, role="acquire.other")
-    @hardware_call()
+    @hardware_call(acquires=True)
     def acquire_eels_spectrum_image(self, request: str) -> str:
         """Acquire an EELS spectrum image over the whole field and return its key."""
         fields = _request(request)

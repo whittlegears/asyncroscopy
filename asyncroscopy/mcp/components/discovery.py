@@ -90,6 +90,13 @@ class Discovery:
 
         return build(self.server)
 
+    def hidden_from_models(self) -> set[str]:
+        """The tools find_tools and call_tool never reach: themselves and the agent profile's not_for_models, which a model
+        must not get by searching for them."""
+        from asyncroscopy.mcp.agent_tools import CALL_TOOL, tool_lists
+
+        return {"find_tools", CALL_TOOL, *tool_lists(self.agent_profile).not_for_models}
+
     @tool()
     def find_tools(self, query: str = "", limit: int = 40) -> dict[str, Any]:
         """Every tool this instrument offers, including ones not in your tool list. query: words to look for in a
@@ -98,8 +105,9 @@ class Discovery:
         server = self.server
         words = [w for w in re.split(r"\W+", query.lower()) if w]
         matches = []
+        hidden = self.hidden_from_models()
         for name in sorted(server.registered):
-            if name in ("find_tools", "call_tool") or not server.may_call(name):
+            if name in hidden or not server.may_call(name):
                 continue
             registered = server.registered[name]
             description = (registered.description or "").strip()
@@ -114,8 +122,8 @@ class Discovery:
     @tool()
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> ToolResult:
         """Run any tool this instrument offers by name (find one with find_tools), with its arguments as an object."""
-        if name in ("find_tools", "call_tool"):
-            raise ToolError(f"{name} cannot be run through call_tool; call it directly")
+        if name in self.hidden_from_models():
+            raise ToolError(f"{name} cannot be run through call_tool: it is for agent programs and people, not models")
         registered = self.server.registered.get(name)
         if registered is None:
             raise ToolError(f"no tool {name!r} here; find_tools lists what this instrument offers")

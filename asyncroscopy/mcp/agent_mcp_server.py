@@ -325,6 +325,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--endpoint-role", choices=ENDPOINT_ROLES, default="agent",
                         help="agent (default): the swarm and the workflow tools. operator: only the workflow review, approve and reject "
                              "tools, for a person; needs a loopback --http-host.")
+    parser.add_argument("--allow-remote-bind", action="store_true",
+                        help="Bind beyond this computer. This server has no login and its agents drive the instruments it serves, so "
+                             "without this a non-loopback --http-host is refused.")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--urls-json", default="{}", help='{"operator", "agent_server", "workflow_operator", "tiled", "analysis": URL}: the endpoints endpoint_info reports.')
     parser.add_argument("--allowed-hosts-json", default="[]", help="Hosts besides the bind host and this computer that requests may name in Host or Origin.")
@@ -342,6 +345,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.workflows_hardware and args.transport == "streamable-http" and not is_loopback_host(args.http_host):
         print(f"MCP ERROR: --workflows-hardware needs --http-host 127.0.0.1 (got {args.http_host}): this server has no login, "
               "and with it anyone who can reach the port would run workflows on the real instrument.", flush=True)
+        return 1
+    if args.transport == "streamable-http" and not is_loopback_host(args.http_host) and not args.allow_remote_bind:
+        print(f"MCP ERROR: --http-host {args.http_host} reaches beyond this computer, and this server has no login: anyone who "
+              "can reach the port would run its agents on the instruments it serves. Keep --http-host 127.0.0.1 (reach it through "
+              "the endpoint proxy), or pass --allow-remote-bind on purpose.", flush=True)
         return 1
     if args.transport == "streamable-http":
         bind_error = check_port_free(args.http_host, args.http_port)

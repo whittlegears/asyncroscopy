@@ -44,6 +44,7 @@ from langgraph.types import Command
 
 from asyncroscopy.core.names import ACTIVE_JOB_STATES, DATA_KEY_IN_TEXT
 from asyncroscopy.agents.goals import MAP_KEY, content_text
+from asyncroscopy.mcp.agent_tools import CALL_TOOL, called_tool, calls_in
 
 CHARS_PER_TOKEN = 3.5
 OUTPUT_RESERVE_TOKENS = 1500  # left for the model's answer and tool call
@@ -134,7 +135,7 @@ def tool_rounds(messages: list) -> list[tuple[str, str, str]]:
     replies = {getattr(m, "tool_call_id", None): _text(m) for m in messages if getattr(m, "type", "") == "tool"}
     rounds = []
     for m in messages:
-        for call in getattr(m, "tool_calls", None) or []:
+        for call in calls_in(m):
             if call.get("id") in replies:
                 rounds.append((call.get("name", ""), json.dumps(call.get("args", {}), sort_keys=True, default=str), replies[call["id"]]))
     return rounds
@@ -202,7 +203,7 @@ def finished_job(messages: list, args: dict) -> dict | None:
     messages = _this_request(messages)
     replies = {getattr(m, "tool_call_id", None): _json(_text(m)) for m in messages if getattr(m, "type", "") == "tool"}
     for m in messages:
-        for call in getattr(m, "tool_calls", None) or []:
+        for call in calls_in(m):
             reply = replies.get(call.get("id"))
             if call.get("name") == "run_job" and isinstance(reply, dict) and reply.get("state") == "done" and _job_key(call.get("args") or {}) == key:
                 return reply
@@ -211,6 +212,31 @@ def finished_job(messages: list, args: dict) -> dict | None:
 
 ALREADY_DONE = ("This exact plan already ran in this request and finished (job {job_id}); its results are below. Answer from "
                 "them. Run it again only if the user asks for a second, separate one. Results: {results}")
+
+
+class CallToolMiddleware(AgentMiddleware):
+    """Runs a call_tool call as the tool it names, when that tool is one of the endpoint's: every middleware after it, the
+    run's ledger and the server see the real tool and its arguments, never call_tool. Built first by build_middleware."""
+
+    def __init__(self, tools: Iterable[BaseTool] = ()) -> None:
+        super().__init__()
+        self.tools = {getattr(t, "name", ""): t for t in tools}
+
+    def _unwrapped(self, request: ToolCallRequest) -> ToolCallRequest:
+        call = request.tool_call
+        if call.get("name") != CALL_TOOL:
+            return request
+        name, arguments = called_tool(CALL_TOOL, call.get("args"))
+        tool = self.tools.get(name)
+        if tool is None or name == CALL_TOOL:
+            return request
+        return request.override(tool=tool, tool_call={**call, "name": name, "args": arguments})
+
+    def wrap_tool_call(self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], ToolMessage | Command]) -> ToolMessage | Command:
+        return handler(self._unwrapped(request))
+
+    async def awrap_tool_call(self, request: ToolCallRequest, handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command]]) -> ToolMessage | Command:
+        return await handler(self._unwrapped(request))
 
 
 # waiting inside one tool call
@@ -404,7 +430,7 @@ class EmptyReplyMiddleware(AgentMiddleware):
 
 
 # ---------------------------------------------------------------------- a map plan held to the user's words
-USER_LIMITS = ("dose_budget_e_per_a2",)
+USER_LIMITS = {"dose_budget_e_per_a2": "max_dose_e_per_a2"}  # a plan's limit, and the endpoint's job limit that stands in for it
 NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 DROPPED = "{field} {value} left out of the plan: the user set no such limit (their words hold no {value}). Give a limit only when the user states one."
 # per_tile measurements by kind, and the words that ask for them (mapping skill: "nothing about EDS ... no per_tile").
@@ -422,17 +448,19 @@ def _stated(value: Any, words: str) -> bool:
     return any(abs(float(n) - target) <= 1e-9 * max(1.0, abs(target)) for n in NUMBER.findall(words))
 
 
-def held_to_words(args: dict, words: str) -> tuple[dict, list[str]]:
+def held_to_words(args: dict, words: str, enforced: Iterable[str] = ()) -> tuple[dict, list[str]]:
     """``run_job`` arguments with the plan held to the user's words, and a sentence for each change: a limit in
-    USER_LIMITS they do not state taken out, a per_tile measurement they did not ask for taken out, and the stage's
+    USER_LIMITS they do not state taken out (only while the endpoint enforces one of its own in its place, named in
+    ``enforced`` as its job_limits field), a per_tile measurement they did not ask for taken out, and the stage's
     centre added when they asked for it and the plan gives only a size. A plan given as a JSON string stays a string."""
     plan = args.get("plan")
     parsed = _json(plan) if isinstance(plan, str) else plan
     if not isinstance(parsed, dict):
         return args, []
     kept, notes = dict(parsed), []
+    enforced = set(enforced)
     for field in USER_LIMITS:
-        if field in kept and not _stated(kept[field], words):
+        if field in kept and USER_LIMITS[field] in enforced and not _stated(kept[field], words):
             notes.append(DROPPED.format(field=field, value=kept.pop(field)))
     if isinstance(kept.get("per_tile"), list):
         asked = [k for k in kept["per_tile"] if not any(str(k).startswith(kind) and not said.search(words) for kind, said in PER_TILE_WORDS.items())]
@@ -494,9 +522,10 @@ class UserWordsMiddleware(AgentMiddleware):
     the server stopped refusing it, and answered that the sample was mapped completely; told to read the bounds,
     it wrote [0, 1e-06, 0, 1e-06] instead of reading them."""
 
-    def __init__(self, tools: Iterable[BaseTool] = ()) -> None:
+    def __init__(self, tools: Iterable[BaseTool] = (), job_limits: Iterable[str] = ()) -> None:
         super().__init__()
         self.parameters_tool = next((t for t in tools if getattr(t, "name", "").endswith("_get_parameters")), None)
+        self.job_limits = set(job_limits)  # the endpoint's own job limits (endpoint_info), which an unstated plan limit falls back to
 
     @staticmethod
     def _words(request) -> str:
@@ -526,7 +555,7 @@ class UserWordsMiddleware(AgentMiddleware):
         call = request.tool_call
         if call.get("name") != "run_job":
             return request, []
-        args, notes = held_to_words(call.get("args") or {}, self._words(request))
+        args, notes = held_to_words(call.get("args") or {}, self._words(request), self.job_limits)
         return (request.override(tool_call={**call, "args": args}) if notes else request), notes
 
     @staticmethod

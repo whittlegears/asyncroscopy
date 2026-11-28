@@ -22,10 +22,12 @@ on which, and backends implement only ``_x`` methods:
 Image commands return a string supplied by the concrete instrument, typically a DATA/Tiled unique id.
 """
 
+import contextlib
 import functools
 import json
 import math
 import threading
+import time
 from abc import abstractmethod
 from typing import Callable, Optional
 
@@ -34,6 +36,7 @@ import tango
 from tango import AttrWriteType, DevDouble, DevState, DevString, DevVarFloatArray, DevVarStringArray
 from tango.server import attribute, device_property
 
+from asyncroscopy.data.dose_ledger import AXES
 from asyncroscopy.instruments.instrument import Instrument
 from asyncroscopy.routines.beam import DEFAULT_BEAM_CURRENT_PA
 from asyncroscopy.utils.commands import action_hints_attribute, command
@@ -86,9 +89,39 @@ def check_scan(imsize: int, dwell_time: float, scan_region: list[float] | None) 
     return region
 
 
-def hardware_call(serialized: bool = True):
+def scan_to_stage_matrix(text: str) -> np.ndarray | None:
+    """The ``scan_to_stage`` property: a 2x2 JSON matrix [[a, b], [c, d]]; None when blank."""
+    if not str(text or "").strip():
+        return None
+    try:
+        matrix = np.asarray(json.loads(text), dtype=np.float64)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"scan_to_stage must be a JSON 2x2 matrix [[a, b], [c, d]]: {exc}") from None
+    if matrix.shape != (2, 2) or not np.all(np.isfinite(matrix)) or abs(float(np.linalg.det(matrix))) < 1e-12:
+        raise ValueError(f"scan_to_stage must be an invertible 2x2 matrix of finite numbers, got {matrix.tolist()}")
+    return matrix
+
+
+def rotation_matrix(angle_rad: float) -> np.ndarray:
+    c, s = math.cos(float(angle_rad)), math.sin(float(angle_rad))
+    return np.array([[c, -s], [s, c]])
+
+
+def property_value(device: object, name: str):
+    """A device property's value, or its declared default on a device object made without Tango's initialisation."""
+    value = getattr(device, name, None)
+    return value.default_value if isinstance(value, device_property) else value
+
+
+class StopLatched(RuntimeError):
+    """The beam was stopped (stop_beam) and stays blanked until clear_stop."""
+
+
+def hardware_call(serialized: bool = True, acquires: bool = False):
     """A public command that reaches the instrument: refused when the backend is not connected
-    (``_check_connected``), and run under the device's command lock unless ``serialized`` is False."""
+    (``_check_connected``), and run under the device's command lock unless ``serialized`` is False. An ``acquires``
+    command runs inside ``beam_watch``: refused while stop_beam holds the beam, and its data never saved when the beam
+    was blanked or stopped while it was taken."""
 
     def decorate(method):
         @functools.wraps(method)
@@ -97,7 +130,10 @@ def hardware_call(serialized: bool = True):
             if not serialized:
                 return method(self, *args, **kwargs)
             with self._command_lock:
-                return method(self, *args, **kwargs)
+                if not acquires:
+                    return method(self, *args, **kwargs)
+                with self.beam_watch(method.__name__):
+                    return method(self, *args, **kwargs)
 
         return guarded
 
@@ -184,11 +220,21 @@ class ScanningBeamInstrument(Instrument):
         "(on AutoScript: until the screen current has been measured). Dose budgets on hardware refuse it.",
     )
 
+    scan_to_stage = device_property(
+        dtype=str,
+        default_value="",
+        doc="Measured 2x2 matrix [[a, b], [c, d]] (JSON) taking an offset in the scan frame (x along image columns, y along "
+        "image rows, m) or an image shift (m) to the stage offset it gives. Blank: the rotation by the scan rotation the "
+        "backend reports. place_beam_at, aim_image_shift, live drift tracking and the dose ledger all use it.",
+    )
+
     beam_current_pa = attribute(dtype=float, unit="pA", access=AttrWriteType.READ, doc="The beam current dose estimates use (pA).")
     beam_current_source = attribute(dtype=str, access=AttrWriteType.READ, doc="'measured', or 'default' when beam_current_pa is assumed.")
     beam_current_age_s = attribute(dtype=float, unit="s", access=AttrWriteType.READ, doc="Age of the measured current (s); NaN when it is assumed.")
     stage_moving = attribute(dtype=bool, access=AttrWriteType.READ, doc="True while a stage move is under way.")
     image_shift_limit_m = attribute(dtype=float, unit="m", access=AttrWriteType.READ, doc="Largest |image shift| per axis this instrument accepts (m): how far a job may move the image without the stage.")
+    stage_call_timeout_s = attribute(dtype=float, unit="s", access=AttrWriteType.READ, doc="How long this instrument lets one stage move take (s): a caller of move_stage waits at least this long.")
+    stop_latched = attribute(dtype=str, access=AttrWriteType.READ, doc="Why the beam is held blanked by stop_beam (blank: it is not); clear_stop releases it.")
     # Describes each command and gives its arguments' units and ranges at this device's limits.
     action_hints = action_hints_attribute(extra=lambda device: device.argument_hints())
 
@@ -197,6 +243,9 @@ class ScanningBeamInstrument(Instrument):
         self._detector_proxies: dict[str, tango.DeviceProxy] = {}
         # hardware_call takes this lock for every public command that reaches the instrument, except blank_beam.
         self._command_lock = threading.RLock()
+        self._stop_reason = getattr(self, "_stop_reason", "")  # an Init does not release a stop: only clear_stop does
+        self._blank_count = getattr(self, "_blank_count", 0)
+        self._read_cache: dict = {}
 
     def _disconnect(self):
         self._microscope = None
@@ -227,18 +276,139 @@ class ScanningBeamInstrument(Instrument):
     def read_default_detector(self) -> str:
         return str(self.default_scan_detector)
 
+    def _locked_read(self, name: str, read: Callable, busy: Callable):
+        """``read()`` under the command lock, so an attribute read never talks to the instrument beside a running
+        command. While a command holds the lock it gives the last value read, or ``busy()`` when there is none."""
+        lock = getattr(self, "_command_lock", None)
+        cache = self.__dict__.setdefault("_read_cache", {})
+        if lock is None:
+            return read()
+        if lock.acquire(blocking=False):
+            try:
+                cache[name] = read()
+                return cache[name]
+            finally:
+                lock.release()
+        return cache[name] if name in cache else busy()
+
+    def _beam_current_read(self) -> dict:
+        return self._locked_read("beam_current", self._beam_current, lambda: {
+            "pa": float(self.default_beam_current_pa), "source": "default", "age_s": None,
+            "reason": "a command was running, so the beam current was not read",
+        })
+
     def read_beam_current_pa(self) -> float:
-        return float(self._beam_current()["pa"])
+        return float(self._beam_current_read()["pa"])
 
     def read_beam_current_source(self) -> str:
-        return str(self._beam_current()["source"])
+        return str(self._beam_current_read()["source"])
 
     def read_beam_current_age_s(self) -> float:
-        age = self._beam_current().get("age_s")
+        age = self._beam_current_read().get("age_s")
         return float("nan") if age is None else float(age)
 
     def read_image_shift_limit_m(self) -> float:
         return float(self.max_image_shift)
+
+    def read_stage_call_timeout_s(self) -> float:
+        return self._proxy_timeout_ms("stage") / 1000.0
+
+    def read_stop_latched(self) -> str:
+        return str(getattr(self, "_stop_reason", "") or "")
+
+    def _scan_rotation_rad(self) -> float | None:
+        """The scan rotation the backend reports (rad); None when it cannot say. A simulated backend without one has none."""
+        return 0.0 if bool(property_value(self, "simulated")) else None
+
+    def scan_transform(self) -> dict:
+        """{"matrix": 2x2 list or None, "source": "calibrated", "scan_rotation" or "unknown", "reason" when unknown}: what
+        takes a scan-frame offset or an image shift to the stage (the scan_to_stage property, else the scan rotation)."""
+        measured = scan_to_stage_matrix(property_value(self, "scan_to_stage"))
+        if measured is not None:
+            return {"matrix": measured.tolist(), "source": "calibrated"}
+        try:
+            rotation = self._scan_rotation_rad()
+        except Exception as exc:
+            rotation, why = None, f"the scan rotation could not be read ({type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''})"
+        else:
+            why = f"{type(self).__name__} does not report its scan rotation"
+        if rotation is None or not math.isfinite(float(rotation)):
+            return {"matrix": None, "source": "unknown", "reason": f"{why}, and the scan_to_stage property is not set: measure it and set it"}
+        return {"matrix": rotation_matrix(float(rotation)).tolist(), "source": "scan_rotation", "scan_rotation_rad": float(rotation)}
+
+    def _scan_to_stage(self, what: str) -> np.ndarray:
+        transform = self.scan_transform()
+        if transform["matrix"] is None:
+            raise ValueError(f"{what} needs the scan-to-stage transform, which is not known: {transform['reason']}; nothing was changed")
+        return np.asarray(transform["matrix"], dtype=np.float64)
+
+    def scan_frame_attrs(self, imsize: int, dwell_time: float, scan_region, positions: int | None = None, **fields) -> dict:
+        """``frame_attrs`` for a scanned frame of ``imsize`` pixels per side of the field (or ``positions`` probe
+        positions across ``scan_region``, as a 4D-STEM scan places them) at ``dwell_time`` each."""
+        region = [float(v) for v in scan_region]
+        attrs = self.frame_attrs(dwell_time_s=float(dwell_time), scan_region=region, **fields)
+        if "fov_m" in attrs:
+            attrs["pixel_size_m"] = attrs["fov_m"] / int(imsize) if positions is None else attrs["fov_m"] * region[2] / int(positions)
+        return attrs
+
+    def frame_attrs(self, **fields) -> dict:
+        """What every saved acquisition records about where and how it was taken, for the data and the dose ledger: the
+        stage, field of view, image shift (and on the stage, with the scan-to-stage transform), beam current and axes.
+        ``fields`` add what only the caller knows (pixel_size_m, dwell_time_s and scan_region for a frame; beam_position
+        and real_time_s for a parked beam). A value that cannot be read is said in "frame_attrs_error"."""
+        attrs: dict = {"axes": AXES}
+        try:
+            attrs["stage_reported_m"] = [float(v) for v in self._get_stage()]
+            attrs["fov_m"] = float(self._get_fov())
+            current = self._beam_current()
+            attrs.update(beam_current_pa=float(current["pa"]), beam_current_source=current["source"])
+        except Exception as exc:
+            return {"frame_attrs_error": f"{type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}", **fields}
+        transform = self.scan_transform()
+        if transform["matrix"] is not None:
+            attrs["scan_to_stage"] = transform["matrix"]
+        attrs["scan_to_stage_source"] = transform["source"]
+        try:
+            shift = [float(v) for v in self._get_image_shift()][:2]
+        except Exception as exc:
+            attrs["image_shift_error"] = f"{type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
+        else:
+            attrs["image_shift_m"] = shift
+            if transform["matrix"] is not None:
+                attrs["image_shift_stage_m"] = (np.asarray(transform["matrix"]) @ np.asarray(shift)).tolist()
+        attrs.update(fields)
+        return attrs
+
+    def _refuse_if_stopped(self, what: str) -> None:
+        reason = getattr(self, "_stop_reason", "")
+        if reason:
+            raise StopLatched(f"{what} refused: the beam is held blanked by stop_beam ({reason}); call clear_stop when it is safe to go on")
+
+    def _note_blank(self) -> None:
+        self._blank_count = getattr(self, "_blank_count", 0) + 1
+
+    @contextlib.contextmanager
+    def beam_watch(self, what: str):
+        """Around one acquisition: refused while the stop is latched. A blank or stop during it (another client's
+        blank_beam or stop_beam) means the data saw a beam that went away: ``assert_beam_held``, which every save calls
+        before it writes, then refuses it, so it is never stored."""
+        self._refuse_if_stopped(what)
+        local = self.__dict__.setdefault("_watch_local", threading.local())
+        outer = getattr(local, "watch", None)
+        local.watch = (what, getattr(self, "_blank_count", 0)) if outer is None else outer
+        try:
+            yield
+        finally:
+            local.watch = outer
+
+    def assert_beam_held(self) -> None:
+        """Raise StopLatched when the beam was blanked or stopped since the acquisition this thread runs began."""
+        watch = getattr(self.__dict__.get("_watch_local"), "watch", None)
+        if watch is None:
+            return
+        what, before = watch
+        if getattr(self, "_blank_count", 0) != before or getattr(self, "_stop_reason", ""):
+            raise StopLatched(f"{what}: the beam was blanked or stopped while it was acquired, so the data was not saved")
 
     @hardware_call()
     def read_stage_moving(self) -> bool:
@@ -284,7 +454,7 @@ class ScanningBeamInstrument(Instrument):
                "An empty list uses ['haadf'] on a STEM and ['se'] on an SEM.",
         risk="high", role="acquire.image", routine=True,
     )
-    @hardware_call()
+    @hardware_call(acquires=True)
     def acquire_scanned_image(self, detector_list: list[str]) -> str:
         """
         Acquire an image with scanning detectors and return its DATA/Tiled key.
@@ -319,12 +489,28 @@ class ScanningBeamInstrument(Instrument):
     @hardware_call(serialized=False)  # never waits for a running command because blanking is the safe state
     def blank_beam(self) -> None:
         """Blank beam."""
+        self._note_blank()
         self._blank_beam()
+
+    @command(risk="low", role="safe_stop", stop=True)
+    @hardware_call(serialized=False)  # never waits for a running command because blanking is the safe state
+    def stop_beam(self) -> None:
+        """Blank the beam and hold it blanked: unblank_beam and every acquisition are refused, and an acquisition under
+        way is not saved, until clear_stop. The e-stop's blank; blank_beam is the routine one."""
+        self._stop_reason = f"stopped at {time.strftime('%Y-%m-%dT%H:%M:%S')}"
+        self._note_blank()
+        self._blank_beam()
+
+    @command(risk="high", operator_only=True, role="other")
+    def clear_stop(self) -> None:
+        """Release the hold stop_beam set; the beam stays blanked until unblank_beam."""
+        self._stop_reason = ""
 
     @command(risk="high", role="beam.unblank", routine=True)
     @hardware_call()
     def unblank_beam(self) -> None:
-        """Unblank beam."""
+        """Unblank beam. Refused while stop_beam holds the beam blanked."""
+        self._refuse_if_stopped("unblank_beam")
         self._unblank_beam()
 
     @command(dtype_in=DevDouble, doc_in=':param fov: Field of view in metres (e.g. 2e-7 for 200 nm).', risk="low", role="optics.fov")
@@ -365,7 +551,9 @@ class ScanningBeamInstrument(Instrument):
         Sets the shift to the position minus the stage's and returns it, [x, y] in metres; set_image_shift [0, 0] goes
         back to the stage's centre. The instrument refuses a shift beyond its limit (image_shift_limit_m)."""
         stage = self._get_stage()
-        shift = [float(position[0]) - float(stage[0]), float(position[1]) - float(stage[1])]
+        matrix = self._scan_to_stage("aim_image_shift")
+        offset = np.array([float(position[0]) - float(stage[0]), float(position[1]) - float(stage[1])])
+        shift = np.linalg.solve(matrix, offset).tolist()
         self._set_image_shift(check_image_shift(shift, self.max_image_shift))
         return shift
 
@@ -379,7 +567,9 @@ class ScanningBeamInstrument(Instrument):
         fractions from the stage, the image shift and the field of view, and returns them. Refused outside the current
         field of view (take an image there first). A small agent asked for fractions put the beam at the centre."""
         stage, shift, fov = self._get_stage(), self._get_image_shift(), float(self._get_fov())
-        fraction = [0.5 + (float(position[i]) - float(stage[i]) - float(shift[i])) / fov for i in (0, 1)]
+        matrix = self._scan_to_stage("place_beam_at")
+        offset = np.array([float(position[i]) - float(stage[i]) for i in (0, 1)]) - matrix @ np.array([float(shift[0]), float(shift[1])])
+        fraction = (0.5 + np.linalg.solve(matrix, offset) / fov).tolist()
         if not all(0.0 <= f <= 1.0 for f in fraction):
             if all(0.0 <= float(v) <= 1.0 for v in list(position)[:2]):
                 # The reverse of the place_beam mistake, with fractions sent where stage metres go.
@@ -396,8 +586,14 @@ class ScanningBeamInstrument(Instrument):
     @command(dtype_out=DevString, risk="low", role="setting.read")
     @hardware_call()
     def get_parameters(self) -> str:
-        """Get all status parameters, as JSON."""
-        return self._get_parameters()
+        """Get all status parameters, as JSON, with the scan-to-stage transform and whether stop_beam holds the beam."""
+        parameters = json.loads(self._get_parameters())
+        transform = self.scan_transform()
+        parameters.update(scan_to_stage=transform["matrix"], scan_to_stage_source=transform["source"],
+                          stop_latched=str(getattr(self, "_stop_reason", "") or ""))
+        if transform.get("reason"):
+            parameters["scan_to_stage_reason"] = transform["reason"]
+        return json.dumps(parameters)
 
     @command(dtype_out=DevVarFloatArray, risk="low", role="stage.read")
     @hardware_call()
@@ -408,8 +604,42 @@ class ScanningBeamInstrument(Instrument):
     @command(dtype_in=DevVarFloatArray, doc_in=':param position: [x, y, z, alpha, beta]; x, y, z in metres, alpha and beta in degrees.', risk="high", role="stage.move", routine=True)
     @hardware_call()
     def move_stage(self, position: list[float]) -> None:
-        """Move the stage to [x, y, z, alpha, beta], with x/y/z in meters and tilts in degrees."""
-        self._move_stage(position)
+        """Move the stage to [x, y, z, alpha, beta], with x/y/z in meters and tilts in degrees. NaN on an axis leaves it
+        where it is, so a move says which axes it changes."""
+        self._move_stage(self._kept_axes(position))
+
+    def _kept_axes(self, position: list[float]) -> list[float]:
+        """``position`` with each NaN axis filled from the stage, for a backend that cannot leave an axis alone itself
+        (``keeps_nan_axes`` False)."""
+        target = [float(v) for v in position]
+        if any(math.isinf(v) for v in target) or (target and all(math.isnan(v) for v in target)):
+            raise ValueError(f"Stage position must be finite numbers, or NaN for an axis left where it is, got {target}; the stage did not move")
+        if getattr(self, "keeps_nan_axes", False) or not any(math.isnan(v) for v in target):
+            return target
+        here = [float(v) for v in self._commanded_stage()]
+        return [here[i] if math.isnan(v) and i < len(here) else v for i, v in enumerate(target)]
+
+    def _commanded_stage(self) -> list[float]:
+        """Where the stage was last sent, for the axes a move leaves alone; the reported position when the backend
+        does not keep it."""
+        return list(self._get_stage())
+
+    keeps_nan_axes = False
+
+    def delete_device(self) -> None:
+        """Make the instrument safe before the device goes away (shutdown, restart or Init): the beam is blanked."""
+        self._make_safe_on_exit()
+        super().delete_device()
+
+    def _make_safe_on_exit(self) -> None:
+        try:
+            self._check_connected("delete_device")
+            self._note_blank()
+            self._blank_beam()
+        except Exception as exc:
+            report = getattr(self, "error_stream", None)
+            if callable(report):
+                report(f"the beam was not blanked as the device stopped: {type(exc).__name__}: {exc}")
 
     # What a backend implements
     @abstractmethod

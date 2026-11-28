@@ -28,6 +28,7 @@ devices:
       ceos_host: "${ASYNCROSCOPY_MICROSCOPE_HOST}"
       ceos_port: 9092
       socket_timeout: 30
+      allow_writes: false  # as the Tuner's allow_corrector_writes: on only after first light's sign test
   data:      { module_name: asyncroscopy.data.data }
   eds:       { module_name: asyncroscopy.instruments.electron_microscope.detectors.eds }
   # The Gatan EELS server on the Gatan PC. The microscope's acquire_spectrum('eels') runs through this device.

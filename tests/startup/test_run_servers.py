@@ -147,7 +147,7 @@ def test_load_mcp_config():
     assert config.mcp.blocked_classes == ["DataBase", "DServer"]
     assert "*" not in config.mcp.needs_approval
     assert config.mcp.operator_port is None
-    assert "start_tiled_server" in config.mcp.needs_approval["DATA"]
+    assert {"start_tiled_server", "@high"} & set(config.mcp.needs_approval["DATA"])  # start_tiled_server is high risk
     assert config.mcp.urls["analysis"] == "http://127.0.0.1:8003/mcp" and config.mcp.urls["operator"] is None
     assert config.mcp.endpoint_role == "agent" and config.mcp.trace == "outputs/trace/mcp_agent.jsonl"
 

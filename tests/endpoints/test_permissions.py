@@ -265,3 +265,92 @@ def test_the_agent_server_reports_its_role_and_every_workflow_tool_as_a_service(
     offered = {fn.__name__ for fn in server.workflows.tools()}
     assert set(info["services"]["workflows"].values()) == offered
     assert info["services"]["workflows"]["list_runs"] == "list_runs" and "skills" not in info["services"]
+
+
+CORRECTOR = "asyncroscopy/corrector/default"
+MAPPER = "asyncroscopy/mapper/default"
+CORRECT = ("DigitalTwinCorrector_correct", {"request": [[1e-9], ["C1"]]})
+
+
+def test_high_holds_every_high_risk_command_of_a_class_as_it_declares_them(stack):
+    agent = stack("agent", CORRECTOR, needs_approval={"DigitalTwinCorrector": ["@high"]})
+    for name, arguments in (CORRECT, ("DigitalTwinCorrector_measure_aberrations", {}), ("DigitalTwinCorrector_correct_aberration", {"args": "C1 1e-9"})):
+        assert run(call(agent, name, arguments)).structured_content["status"] == "approval_required", name
+    assert not run(call(agent, "DigitalTwinCorrector_get_info")).is_error
+    assert not agent.risk_warnings
+
+
+def test_a_class_held_by_name_but_not_all_its_high_risk_commands_is_warned_about(stack):
+    agent = stack("agent", CORRECTOR, needs_approval={"DigitalTwinCorrector": ["correct_aberration", "measure_c1a1", "acquire_tableau"]})
+    warned = [w for w in agent.risk_warnings if "DigitalTwinCorrector" in w]
+    assert warned and "correct," in warned[0] and "measure_aberrations" in warned[0] and '"@high"' in warned[0]
+
+
+def test_an_unknown_selector_is_refused_at_startup(stack):
+    with pytest.raises(ValueError, match="unknown selector"):
+        stack("agent", CORRECTOR, needs_approval={"DigitalTwinCorrector": ["@hihg"]})
+
+
+def test_run_job_is_held_while_its_job_device_start_is_and_runs_once_approved(stack):
+    agent, operator = stack("agent", MAPPER, needs_approval={"Mapper": ["start"]}), stack("operator", MAPPER)
+    arguments = {"device": "Mapper", "plan": {"fov_m": 0}}
+    held = run(call(agent, "run_job", arguments))
+    assert held.structured_content["status"] == "approval_required" and held.structured_content["tool"] == "run_job"
+    assert "Mapper_start" in held.content[0].text
+    run(operator_call(operator, "approve_call", {"request_id": held.structured_content["request_id"]}))
+    reached = run(call(agent, "call_tool", {"name": "run_job", "arguments": arguments}))
+    assert "plan_rejected" in reached.content[0].text
+
+
+def test_a_device_tool_a_native_runs_without_saying_so_is_still_held(stack):
+    from asyncroscopy.mcp.components.permissions import HeldCall
+
+    agent = stack("agent", MAPPER, needs_approval={"Mapper": ["start"]})
+    with pytest.raises(HeldCall, match="waiting for a person"):
+        agent.tools["Mapper"]["start"]({"reservation_id": "r1"})
+
+
+def test_the_stops_run_whatever_the_permissions_file_holds_and_everything_else_fails_closed(stack):
+    agent = stack("agent", TWIN, SAMPLE)
+    stack.permissions_file.write_text("{not json", encoding="utf-8")
+    assert not run(call(agent, "stop_all")).is_error
+    assert not run(call(agent, "DigitalTwin_blank_beam")).is_error
+    assert run(call(agent, DOSE, {"request": "{}"})).is_error
+
+
+def test_deciding_held_calls_and_permissions_needs_the_approve_role(stack):
+    from asyncroscopy.mcp.components.permissions import Permissions
+    from asyncroscopy.mcp.endpoint_auth import required_role
+
+    operator = stack("operator", SAMPLE)
+    assert {name: required_role(operator.descriptors[name]) for name in Permissions.operator_only_natives} == dict.fromkeys(Permissions.operator_only_natives, "approve")
+
+
+def test_an_approval_is_used_only_by_the_caller_who_asked(tmp_path):
+    store = PermissionStore(tmp_path / "permissions.json", "tango://x:1")
+    asked = store.request("Tool_go", {"x": 1}, True, "high", "alice")
+    store.approve(asked["request_id"])
+    other = store.request("Tool_go", {"x": 1}, True, "high", "bob")
+    assert other["status"] == "pending" and other["request_id"] != asked["request_id"]
+    assert store.request("Tool_go", {"x": 1}, True, "high", "alice")["status"] == "approved"
+
+
+def test_the_operator_endpoint_says_when_no_agent_endpoint_shares_its_permissions_file(stack):
+    operator = stack("operator", SAMPLE)
+    assert "no agent endpoint" in run(operator_call(operator, "get_permissions"))["warning"]
+    stack("agent", SAMPLE)
+    assert "warning" not in run(operator_call(operator, "get_permissions"))
+
+
+def test_models_never_reach_tools_for_programs_and_the_monitor_offers_nothing_that_acts(stack):
+    from asyncroscopy.mcp.agent_tools import tool_lists
+
+    agent = stack("agent", SAMPLE)
+    hidden = set(tool_lists().not_for_models) & set(agent.registered)
+    assert hidden
+    found = {t["name"] for t in run(operator_call(agent, "find_tools", {"limit": 500}))["tools"]}
+    assert not hidden & found
+    for name in hidden:
+        assert run(call(agent, "call_tool", {"name": name, "arguments": {}})).is_error
+    monitor = stack("monitor", SAMPLE)
+    assert not [n for n, d in monitor.descriptors.items() if n in monitor.registered and d.acts]

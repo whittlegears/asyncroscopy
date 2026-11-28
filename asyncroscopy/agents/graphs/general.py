@@ -96,5 +96,5 @@ async def make_graph(config: dict | None = None) -> CompiledStateGraph:
     await asyncio.to_thread(memory.seed_instrument, catalog, stem)
     middleware = build_middleware(agent_config.middleware, prompt=prompt, tool_names=names, offered=offered, tools=tools, memory=memory.notes_for,
                                   num_ctx=agent_config.num_ctx, deadline=agent_config.deadline, claim_check=configurable.get("claim_check"),
-                                  catalog=catalog, profile=agent_config.agent_profile())
+                                  catalog=catalog, profile=agent_config.agent_profile(), every=every)
     return create_agent(agent_config.chat_model(), tools, system_prompt=prompt, middleware=middleware)

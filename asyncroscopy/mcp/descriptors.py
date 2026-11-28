@@ -37,10 +37,10 @@ NATIVE: dict[str, tuple[str, str, bool, bool]] = {
     "wait_for_job": ("job.status", "low", False, False),
     "list_data": ("data.read", "low", False, False),
     "view_data": ("data.read", "low", False, False),
-    # They change what agents are told, not the instrument, and are never given to a model (not_for_models).
-    "save_skill": ("other", "low", True, False),
-    "delete_skill": ("other", "low", True, False),
-    "switch_skill": ("other", "low", True, False),
+    # They change what every later agent is told, not the instrument, so a token needs the operate role for them.
+    "save_skill": ("other", "high", True, False),
+    "delete_skill": ("other", "high", True, False),
+    "switch_skill": ("other", "high", True, False),
     "list_pending_approvals": ("setting.read", "low", False, False),
     "approve_call": ("other", "high", True, False),
     "deny_call": ("other", "low", True, False),
@@ -205,11 +205,12 @@ def rule_risk(device: DeviceInfo, command: str) -> str:
     return policy.risk_of(device.dev_class, command, envelope=device.envelope, stem=device.stem, probe=device.probe)
 
 
-def describe_native(name: str) -> ToolDescriptor:
-    """The descriptor of a native tool (one the server itself offers): low and observing unless NATIVE says otherwise."""
+def describe_native(name: str, operator_only: bool = False) -> ToolDescriptor:
+    """The descriptor of a native tool (one the server itself offers): low and observing unless NATIVE says otherwise.
+    ``operator_only``: its component offers it only for a person (a token then needs the approve role)."""
     role, risk, acts, job_start = NATIVE.get(name, ("other", "low", False, False))
     return ToolDescriptor(name=name, device=None, command=None, native=True, action_role=role, risk=risk, acts=acts,
-                          operator_only=False, role_source="rule" if role != "other" else "default", risk_source="native",
+                          operator_only=operator_only, role_source="rule" if role != "other" else "default", risk_source="native",
                           job_start=job_start)
 
 

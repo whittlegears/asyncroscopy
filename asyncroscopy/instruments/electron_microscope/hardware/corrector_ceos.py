@@ -16,6 +16,9 @@ from asyncroscopy.instruments.electron_microscope.hardware.corrector import CORR
 NO_HOST = ("the device property ceos_host is not set: give it in the stack YAML (devices.corrector.properties.ceos_host, as configs/Spectra300.yaml does); "
            "there is no default address")
 
+WRITES_OFF = ("corrections are off on this corrector (the device property allow_writes is false) until first light's sign test "
+              "settles their sign and units; nothing was sent")
+
 
 class CEOSCorrector(CORRECTOR):
     """Forward the common corrector API to a physical CEOS server."""
@@ -36,6 +39,13 @@ class CEOSCorrector(CORRECTOR):
         default_value=30.0,
         doc="Socket timeout in seconds for CEOS communication: a CEOS server that does not answer in this time "
         "fails the call instead of holding the corrector device.",
+    )
+
+    allow_writes = device_property(
+        dtype=bool,
+        default_value=False,
+        doc="Let this device send corrections (correct, correct_aberration) to the corrector. Off until first light's sign "
+        "test settles the correction's sign and units: until then every write is refused here, whoever asks.",
     )
 
     def init_device(self) -> None:
@@ -71,6 +81,8 @@ class CEOSCorrector(CORRECTOR):
         return self._call("measureC1A1")
 
     def _correct_aberration(self, name: str, values: list[float]) -> str:
+        if not bool(self.allow_writes):
+            tango.Except.throw_exception("CorrectorWritesOff", WRITES_OFF, "CEOSCorrector._correct_aberration()")
         return self._call("correctAberration", {"name": name, "value": values})
 
     def _measure_aberrations(self) -> dict[str, list[float]]:

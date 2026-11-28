@@ -150,15 +150,15 @@ class _Stage(_Node):
         self._rec("stop_jogging", "call")
 
     def _move(self, p: StagePosition) -> None:
-        for axis in "xyz":
-            _refuse_outside(f"stage_{axis}", _number(getattr(p, axis), f"stage {axis}"), f"stage {axis}")
-        for axis in "ab":
+        """An axis given as None stays where it is, as AutoScript's StagePosition leaves it."""
+        for axis in "xyzab":
             if getattr(p, axis) is not None:
                 _refuse_outside(f"stage_{axis}", _number(getattr(p, axis), f"stage {axis}"), f"stage {axis}")
         if self.holder_type != "DoubleTilt" and p.b not in (None, 0.0):
             raise ApplicationServerException("this holder has no beta tilt")
         old = self._position
-        object.__setattr__(self, "_position", StagePosition(p.x, p.y, p.z, old.a if p.a is None else p.a, old.b if p.b is None else p.b))
+        kept = [getattr(old, axis) if getattr(p, axis) is None else getattr(p, axis) for axis in "xyzab"]
+        object.__setattr__(self, "_position", StagePosition(*kept))
 
     @property
     def is_moving(self) -> bool:

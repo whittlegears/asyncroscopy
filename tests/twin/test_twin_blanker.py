@@ -82,7 +82,9 @@ def test_stop_all_blanks_an_atomistic_twin(tango_ctx):
         report = server.estop.stop_all()
         assert report["stopped"] is True, report
         assert json.loads(proxy.get_parameters())["beam_blanked"] is True
+        assert json.loads(proxy.get_parameters())["stop_latched"]  # the e-stop's stop_beam holds it blanked
     finally:
+        proxy.clear_stop()
         proxy.unblank_beam()
 
 

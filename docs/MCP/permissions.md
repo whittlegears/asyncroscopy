@@ -57,10 +57,10 @@ In the MCP YAML (`configs/mcp_dt.yaml`, `configs/mcp.yaml`):
 
 ```yaml
 mcp:
-  needs_approval:            # {Tango class or "*": [command, "Class.command" or glob]}
-    DATA: [configure, copy_and_register_remote_file, reconcile, register_path, start_tiled_server, stop_tiled_server]
-    CEOSCorrector: [correct_aberration, measure_c1a1, acquire_tableau]
-    DigitalTwinCorrector: [correct_aberration, measure_c1a1, acquire_tableau]
+  needs_approval:            # {Tango class or "*": [command, "Class.command", glob, "@high" or "@acts"]}
+    DATA: ["@high"]          # every command the class declares high risk, including ones added later
+    CEOSCorrector: ["@high"]
+    DigitalTwinCorrector: ["@high"]
   permissions_file: outputs/permissions/permissions.json
   approval_ttl_s: 600        # how long a held call waits, and how long an approval waits for its call
   urls:                      # the stack's other endpoints, reported in endpoint_info; leave out what does not run
@@ -70,6 +70,11 @@ mcp:
     tiled: http://localhost:9091
     analysis: http://127.0.0.1:8003/mcp
 ```
+
+`@high` holds every command whose `@command` declares `risk="high"`; `@acts` holds every command that changes
+something. They are read from the declarations at startup, so a new command is held without editing the config, and an
+unknown `@` selector stops the server from starting. The agent endpoint warns at startup when a class held by name leaves
+a high-risk command unheld.
 
 `needs_approval` replaced `blocked_functions`, and `urls.analysis` replaced `analysis_url`; `run_mcp.py`
 refuses a config that still has either. Keep `permissions_file` outside every directory Tiled serves, and give

@@ -532,6 +532,26 @@ def build_devices(config: Config) -> list[DeviceConfig]:
     ]
 
 
+def stop_dependencies(devices: list[DeviceConfig], database: bool) -> dict[str, tuple[str, ...]]:
+    """For each device, the processes it needs while it stops: the devices its own properties name by address (a
+    Mapper's microscope_device_address names the instrument), and the Tango database. ProcessManager.shutdown_all
+    stops a device before what it needs."""
+    names = {device.device_name: device.key for device in devices}
+    needs = {}
+    for device in devices:
+        named = {names[value] for values in device.properties.values() for value in values if value in names and names[value] != device.key}
+        needs[device.key] = tuple(sorted(named)) + (("database",) if database else ())
+    return needs
+
+
+def stop_timeout(device: DeviceConfig, needs: dict[str, tuple[str, ...]], default: float) -> float | None:
+    """A device that drives others (it names them) may have a job to stop and make safe: it gets the job device's
+    WORKER_STOP_S on top of the usual wait. Others get the manager's own."""
+    from asyncroscopy.core.names import WORKER_STOP_S
+
+    return WORKER_STOP_S + default if any(key != "database" for key in needs.get(device.key, ())) else None
+
+
 def device_address_properties(config: Config) -> dict[str, list[str]]:
     return {
         f"{device.key}_device_address": [device.device_name]
@@ -1271,12 +1291,15 @@ def main(argv: list[str] | None = None) -> int:
 
             print_section(4, total_steps, "Starting device servers")
             started = {}
+            needs = stop_dependencies(devices, database=start_database)
             for device in regular_devices:
                 process = manager.start_process(
                     key=device.key, 
                     label=device.class_name, 
                     command=device.command, 
-                    env=environment
+                    env=environment,
+                    depends_on=needs[device.key],
+                    stop_timeout=stop_timeout(device, needs, manager.timeout),
                 )
                 started[device.key] = process
                 status_line("RUN", device.key, f"{device.module_name}  pid={process.pid}")
@@ -1318,7 +1341,9 @@ def main(argv: list[str] | None = None) -> int:
                     key=device.key, 
                     label=device.class_name, 
                     command=device.command, 
-                    env=environment
+                    env=environment,
+                    depends_on=needs[device.key],
+                    stop_timeout=stop_timeout(device, needs, manager.timeout),
                 )
                 print(f"  WAIT  {device.device_name:<34}", end="", flush=True)
                 elapsed = wait_for_device(device.device_name, device_timeout, process)

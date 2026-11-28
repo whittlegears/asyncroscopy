@@ -10,6 +10,7 @@ then sets ``_scan_params``, ``_detector_params``, ``_detector_drift``, ``_dose``
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from pathlib import Path
 
@@ -67,6 +68,18 @@ class ScanningBeamTwin(TwinBlanker):
 
     def _set_image_shift(self, shift) -> None:
         self._image_shift = np.asarray(shift, dtype=np.float64)
+
+    def _scan_rotation_rad(self) -> float:
+        """The twin's own scan rotation: its scan and its image shift both turn by it on the stage."""
+        return math.radians(float(getattr(getattr(self, "_scan_params", None), "rotation_deg", 0.0) or 0.0))
+
+    def _shift_on_stage(self) -> np.ndarray:
+        """Where the image shift puts the field on the stage: turned by the scan rotation, as the scan is."""
+        angle = self._scan_rotation_rad()
+        if not angle:
+            return self._image_shift
+        c, s = math.cos(angle), math.sin(angle)
+        return np.array([[c, -s], [s, c]]) @ self._image_shift
 
     def _beam_current_pa(self) -> float:
         return 0.0 if self._blanked else self._detector_params.beam_current_pa
@@ -129,6 +142,10 @@ class ScanningBeamTwin(TwinBlanker):
 
     def _get_image_shift(self):
         return self._image_shift.copy()
+
+    def _commanded_stage(self) -> list[float]:
+        self._sync_stage_from_proxy()
+        return [float(v) for v in self._stage.commanded]
 
     def _beam_current(self) -> dict:
         # Always current because nothing on the twin drifts it between readings.
@@ -197,7 +214,7 @@ class ScanningBeamTwin(TwinBlanker):
 
     def _beam_xy_at(self, t: float) -> np.ndarray:
         """Where the scan is centred at sim time ``t``: the true stage position plus the image shift."""
-        return np.asarray(self._stage.true_xy_at(t), dtype=np.float64) + self._image_shift
+        return np.asarray(self._stage.true_xy_at(t), dtype=np.float64) + self._shift_on_stage()
 
     def _support_angstrom(self, x: float, y: float) -> float:
         """Support film (the specimen's) plus contamination (the beam's doing) at a sample point, in angstrom."""

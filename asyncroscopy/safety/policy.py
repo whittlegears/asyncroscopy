@@ -242,3 +242,35 @@ def hard_blocked(dev_class: str, command: str) -> bool:
     """Never run, whatever a person sets: Tango's admin commands (OPERATOR_ONLY) and Disconnect, after which even the
     e-stop cannot blank the beam."""
     return operator_only(dev_class, command) or _key(dev_class, command).endswith(".disconnect")
+
+
+COMMAND_SELECTORS = {"@acts": "every command that changes something", "@high": "every high-risk command"}
+
+
+def check_command_entries(raw: object, where: str = "needs_approval") -> dict[str, list[str]]:
+    """``raw`` checked as {Tango class or "*": [entry, ...]}, an entry being a command name, a "Class.command" glob or
+    a selector (COMMAND_SELECTORS) that takes what each command is from its declaration. Anything else raises
+    ValueError, so a typo never quietly runs what it meant to hold."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must map Tango classes (or \"*\") to lists of commands, not {raw!r}")
+    checked = {}
+    for dev_class, entries in raw.items():
+        if not isinstance(entries, list) or not all(isinstance(e, str) and e.strip() for e in entries):
+            raise ValueError(f"{where}.{dev_class} must be a list of command names, globs or selectors")
+        unknown = [e for e in entries if e.strip().startswith("@") and e.strip() not in COMMAND_SELECTORS]
+        if unknown:
+            raise ValueError(f"{where}.{dev_class}: unknown selector(s) {unknown}; known: {', '.join(COMMAND_SELECTORS)}")
+        checked[str(dev_class)] = [e.strip() for e in entries]
+    return checked
+
+
+def names_command(rules: dict[str, list[str]], dev_class: str, command: str, acts: bool = True, risk: str = "high") -> bool:
+    """Whether {class or "*": [entries]} names this command: by name, by "Class.command" glob, or by a selector
+    matching what the command is (``acts``, ``risk``, as the server decided them from the declarations)."""
+    qualified = f"{dev_class}.{command}"
+    for entry in [*rules.get("*", []), *rules.get(dev_class, [])]:
+        if entry == "@acts" and acts or entry == "@high" and risk == "high":
+            return True
+        if not entry.startswith("@") and (fnmatchcase(command, entry) or fnmatchcase(qualified, entry)):
+            return True
+    return False

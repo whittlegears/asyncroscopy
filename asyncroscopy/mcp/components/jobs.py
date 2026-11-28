@@ -20,7 +20,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools import tool
 from tango import DeviceProxy
 
-from asyncroscopy.core.names import RUNNING_JOB_STATES
+from asyncroscopy.core.names import RUNNING_JOB_STATES, tool_name
 from asyncroscopy.mcp.interceptors import Call, Interceptor, describe_error
 
 if TYPE_CHECKING:
@@ -67,6 +67,13 @@ class Jobs:
         if not self.devices():
             return []
         return [self.wait_for_job] if self.server.endpoint_role == "monitor" else [self.run_job, self.wait_for_job]
+
+    def drives(self, name: str, arguments: dict[str, Any]) -> list[str]:
+        """The device tools run_job runs inside its call, so the permission gate asks for them too."""
+        if name != "run_job":
+            return []
+        device = str(arguments.get("device") or "")
+        return [tool_name(device, command) for command in ("reserve", "start")]
 
     def devices(self) -> list[str]:
         """The job devices' tool prefixes."""

@@ -60,6 +60,7 @@ import yaml
 
 from asyncroscopy.agents.catalog import ToolCatalog
 from asyncroscopy.core.names import ACTIVE_JOB_STATES, DATA_KEY_IN_TEXT
+from asyncroscopy.mcp.agent_tools import calls_in
 from asyncroscopy.skills.registry import read_only_request
 
 if TYPE_CHECKING:
@@ -272,7 +273,7 @@ def trace_from_messages(messages: Sequence[BaseMessage]) -> list[Call]:
     replies = {getattr(m, "tool_call_id", None): m for m in messages if getattr(m, "type", "") == "tool"}
     calls = []
     for message in messages:
-        for call in getattr(message, "tool_calls", None) or []:
+        for call in calls_in(message):
             reply = replies.get(call.get("id"))
             content = getattr(reply, "content", "") if reply is not None else ""
             text = content_text(content)

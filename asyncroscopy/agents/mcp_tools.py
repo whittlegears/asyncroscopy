@@ -22,6 +22,7 @@ from langchain_core.tools import StructuredTool, ToolException
 
 from asyncroscopy import settings
 from asyncroscopy.agents.guidance import render
+from asyncroscopy.mcp.agent_tools import called_tool
 
 if TYPE_CHECKING:
     from mcp.types import Tool
@@ -155,7 +156,8 @@ class McpServer:
         async with self._client() as client:
             result = await client.call_tool(name, arguments or {}, raise_on_error=False)
         if self.ledger is not None:
-            self.ledger.append({"name": name, "args": dict(arguments or {}), "result": result_text(result)[:4000], "error": bool(result.is_error)})
+            ran, ran_with = called_tool(name, arguments)
+            self.ledger.append({"name": ran, "args": ran_with, "result": result_text(result)[:4000], "error": bool(result.is_error)})
         bucket = _COLLECTED.get()
         if bucket is not None:
             bucket.extend({"tool": name, **image} for image in result_images(result))

@@ -47,6 +47,8 @@ os.environ["ASYNCROSCOPY_INTEGRITY_LOG"] = os.path.join(_integrity_dir, "manifes
 os.environ["ASYNCROSCOPY_INTEGRITY_KEY_FILE"] = os.path.join(_integrity_dir, "key")
 from tango.test_context import MultiDeviceTestContext
 
+from asyncroscopy.instruments.scanning_beam import ScanningBeamInstrument
+
 from asyncroscopy.testing import prop_path
 
 # Import device classes to test
@@ -831,11 +833,28 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
     # Keep one in-process context for the whole session. Starting multiple
     # in-process Tango contexts in one interpreter can segfault in PyTango.
     ctx = MultiDeviceTestContext(devices_info, process=False, timeout=60)
+    ctx.beam_devices = [d["name"] for info in devices_info if ScanningBeamInstrument in getattr(info["class"], "__mro__", ()) for d in info["devices"]]
     with ctx:
         data = tango.DeviceProxy(ctx.get_device_access("asyncroscopy/data/default"))
         data.save_path = str(data_save_dir)
         yield ctx
 
+
+
+@pytest.fixture(autouse=True)
+def _release_beam_stops(request):
+    """A test whose e-stop latches a shared beam device (stop_beam) releases it, so the next test finds it as before."""
+    yield
+    if "tango_ctx" not in request.fixturenames:
+        return
+    ctx = request.getfixturevalue("tango_ctx")
+    for name in getattr(ctx, "beam_devices", []):
+        try:
+            proxy = tango.DeviceProxy(ctx.get_device_access(name))
+            if proxy.stop_latched:
+                proxy.clear_stop()
+        except tango.DevFailed:
+            pass
 
 
 @pytest.fixture(scope="session")

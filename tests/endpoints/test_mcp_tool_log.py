@@ -116,3 +116,25 @@ def test_identical_failures_far_apart_are_not_a_loop(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError) as later:
         wrapper("1")
     assert "Do not call it again" not in str(later.value)
+
+
+def test_a_call_refused_before_it_reaches_the_device_is_logged(monkeypatch, tmp_path):
+    from fastmcp.exceptions import ToolError
+
+    server, wrapper = _wrapper(monkeypatch, tmp_path, lambda position: "moved")
+    server.turns.queue.take("another-run", "someone")
+    with pytest.raises(ToolError, match="instrument_busy"):
+        wrapper("1")
+    rows = read_tool_log(tmp_path / "calls.jsonl")
+    assert [(r["tool"], r["ok"]) for r in rows] == [("Stage_move", False)] and "instrument_busy" in rows[0]["error"]
+
+
+def test_an_allow_list_entry_for_one_class_does_not_admit_the_same_command_on_another(monkeypatch):
+    monkeypatch.setattr("asyncroscopy.mcp.mcp_server.Database", lambda host, port: None)
+    server = MCPServer("test", "localhost", 1234, blocked_classes=[], needs_approval={}, data_device_address="",
+                       include_only_functions=["Stage.move", "get_*"])
+    assert server._offers_command("Stage", "Stage", "move", {})
+    assert not server._offers_command("Mapper", "Mapper", "move", {})
+    assert server._offers_command("Mapper", "Mapper", "get_state", {})
+    with pytest.raises(ValueError, match="selectors"):
+        MCPServer("test", "localhost", 1234, blocked_classes=[], needs_approval={}, data_device_address="", include_only_functions=["@acts"])

@@ -46,7 +46,7 @@ def test_the_middleware_is_built_in_the_profiles_order():
     from asyncroscopy.agents.middleware import build_middleware
 
     made = build_middleware(["job_wait", "empty_reply"], prompt="p", tool_names={"run_job"}, offered={"run_job"}, tools=[])
-    assert [type(m).__name__ for m in made] == ["JobWaitMiddleware", "EmptyReplyMiddleware"]
+    assert [type(m).__name__ for m in made] == ["CallToolMiddleware", "JobWaitMiddleware", "EmptyReplyMiddleware"]
     with pytest.raises(ValueError):
         build_middleware(["nope"], prompt="p", tool_names=set(), offered=set(), tools=[])
 

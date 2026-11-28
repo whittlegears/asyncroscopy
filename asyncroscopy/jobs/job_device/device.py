@@ -14,7 +14,7 @@ from tango import DevState
 from tango.server import Device, attribute, device_property
 
 from asyncroscopy.contracts import ENVELOPE_VERSION, load as load_schema
-from asyncroscopy.core.names import ACTIVE_JOB_STATES, RUNNING_JOB_STATES
+from asyncroscopy.core.names import ACTIVE_JOB_STATES, RUNNING_JOB_STATES, WORKER_STOP_S
 from asyncroscopy.safety.policy import check_overrides
 from asyncroscopy.trace.clock import InstrumentClock
 from asyncroscopy.trace.writer import TraceWriter
@@ -47,6 +47,7 @@ def _kind(value) -> str:
     if isinstance(value, (int, float)):
         return "number"
     return type(value).__name__
+
 
 
 class JobDevice(SuspenderChecks, LimitChecks, JobFiles, JobWorker, DryRunCalls, Device):
@@ -222,7 +223,7 @@ class JobDevice(SuspenderChecks, LimitChecks, JobFiles, JobWorker, DryRunCalls, 
         for event in list(getattr(self, "_abort", {}).values()):
             event.set()
         threads = list(getattr(self, "_threads", {}).values()) + list(self._stale_workers)
-        deadline = time.time() + 60.0
+        deadline = time.time() + WORKER_STOP_S
         for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.time()))
         self._stale_workers = tuple(t for t in threads if t.is_alive())

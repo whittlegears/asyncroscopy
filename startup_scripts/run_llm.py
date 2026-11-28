@@ -46,6 +46,8 @@ SETTINGS = [
     Setting('agent.http_port', 'int', required=True, section='Agent MCP server', label='HTTP port'),
     Setting('agent.mcp_urls', 'list', [], section='Agent MCP server', label='Tool MCP URLs'),
     Setting('agent.urls', 'yaml', {}, section='Agent MCP server', label='Endpoint URLs'),
+    Setting('agent.allow_remote_bind', 'bool', False, section='Agent MCP server', label='Allow a non-loopback HTTP host',
+            help='The agent server has no login, so it refuses an HTTP host other than 127.0.0.1 unless this is on (--allow-remote-bind).'),
     Setting('agent.allowed_hosts', 'list', [], section='Agent MCP server', label='Allowed hosts',
             help='Names besides the HTTP host and localhost that requests may give as Host or Origin, such as a proxy\'s.'),
     Setting('agent.model', default='gemma4:31b', section='Model'),
@@ -85,6 +87,7 @@ class AgentConfig:
     workflows_hardware: bool = False
     endpoint_role: str = "agent"
     allowed_hosts: list[str] = field(default_factory=list)
+    allow_remote_bind: bool = False
     urls: dict[str, str | None] = field(default_factory=endpoint_urls)
 
 
@@ -145,6 +148,7 @@ def load_config(path: Path) -> Config:
             workflows_hardware=bool(values['agent.workflows_hardware']),
             endpoint_role=str(values['agent.endpoint_role']),
             allowed_hosts=[str(host) for host in values['agent.allowed_hosts'] or []],
+            allow_remote_bind=bool(values['agent.allow_remote_bind']),
             urls=urls,
         ),
     )
@@ -184,6 +188,8 @@ def build_command(config: Config) -> list[str]:
         command.append('--use-init-chat-model')
     if agent.allowed_hosts:
         command += ['--allowed-hosts-json', json.dumps(agent.allowed_hosts)]
+    if agent.allow_remote_bind:
+        command.append('--allow-remote-bind')
     if any(agent.urls.values()):
         command += ['--urls-json', json.dumps(agent.urls)]
     if agent.workflows_hardware:

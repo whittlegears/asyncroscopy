@@ -80,6 +80,7 @@ def save_acquisition(
     """
     if output_format not in (".h5", ".tiff"):
         raise ValueError(f"Unsupported output_format {output_format!r}; expected '.h5' or '.tiff'")
+    _check_beam_held(device)
     detector_list = list(detectors) if isinstance(detectors, (list, tuple)) else [detectors]
     data_list = list(data) if isinstance(data, (list, tuple)) else [data]
     if not data_list:
@@ -100,8 +101,7 @@ def save_acquisition(
             path = directory / f"{stem}_{detector}.tiff"
             _write_tiff(source, path, {**role, **(attrs_list[index] or {}), **record_fields(instrument_id, acquisition_type, sample)})
             _seal(device, path, instrument_id)
-            keys.append(data_server.register_path(str(path)) if data_server is not None else str(path))
-        _ledger(device, attrs_list[0] or {}, sample, keys[0], instrument_id)
+            keys.append(_register(device, data_server, path, attrs_list[0] or {}, sample, instrument_id, ledger=index == 0))
         return keys[0] if len(keys) == 1 else json.dumps(keys)
 
     has_labeled_datasets = len(detector_list) > 1 or len(data_list) > 1
@@ -125,9 +125,30 @@ def save_acquisition(
     described = {**role, "primary_array": datasets[0]["name"]}
     save_acquisition_hdf5(path, datasets, file_attrs={**(file_attrs or {}), **described, **record_fields(instrument_id, acquisition_type, sample)})
     _seal(device, path, instrument_id)
-    key = data_server.register_path(str(path)) if data_server is not None else str(path)
-    _ledger(device, attrs_list[0] or {}, sample, key, instrument_id)
+    return _register(device, data_server, path, attrs_list[0] or {}, sample, instrument_id)
+
+
+def _register(device, data_server, path: Path, attrs: dict, sample: dict, instrument_id: str, ledger: bool = True, spots: list[dict] | None = None) -> str:
+    """Register ``path`` with DATA (its key; the path without DATA) and put the exposure in the dose ledger. The beam
+    reached the sample whether or not registration works, so a refused registration still leaves the exposure in the
+    ledger, under the file's path, before the error goes on."""
+    exposures = ([attrs] if spots is None else spots) if ledger else []
+    try:
+        key = data_server.register_path(str(path)) if data_server is not None else str(path)
+    except Exception:
+        for one in exposures:
+            _ledger(device, one, sample, str(path), instrument_id)
+        raise
+    for one in exposures:
+        _ledger(device, one, sample, key, instrument_id)
     return key
+
+
+def _check_beam_held(device) -> None:
+    """Refuse to store an acquisition the beam was blanked or stopped during (the device's ``assert_beam_held``)."""
+    check = getattr(device, "assert_beam_held", None)
+    if callable(check):
+        check()
 
 
 def save_acquisition_stream(
@@ -164,16 +185,14 @@ def save_acquisition_stream(
                 h5.flush()
             if dset is None:
                 raise ValueError("save_acquisition_stream called with no rows")
+            _check_beam_held(device)
             for key, value in {**role, "detector": detector, **dataset_attrs}.items():
                 dset.attrs[key] = value if isinstance(value, (str, int, float, bool, np.number)) else json.dumps(value)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
     _seal(device, path, instrument_id)
-    key = data_server.register_path(str(path)) if data_server is not None else str(path)
-    for attrs in spot_attrs:
-        _ledger(device, attrs, sample, key, instrument_id)
-    return key
+    return _register(device, data_server, path, {}, sample, instrument_id, spots=list(spot_attrs))
 
 
 def record_vendor_file(device: Any, path: Path, frame_attrs: dict) -> str:
@@ -181,6 +200,11 @@ def record_vendor_file(device: Any, path: Path, frame_attrs: dict) -> str:
     as one frame (``frame_attrs``); its local path is its key."""
     instrument_id = getattr(device, "instrument_id", None) or type(device).__name__
     key = str(path)
+    try:
+        _check_beam_held(device)
+    except Exception:
+        Path(path).unlink(missing_ok=True)
+        raise
     _seal(device, Path(path), instrument_id)
     _ledger(device, frame_attrs, current_sample(sample_of(device)), key, instrument_id)
     return key
@@ -192,7 +216,9 @@ def _role() -> dict[str, str]:
 
 
 def _report(device, message: str) -> None:
-    report = getattr(device, "error_stream", None)
+    """On the device's error stream; printed for a device object made without Tango's initialisation (no instrument_id),
+    whose error stream would abort the process."""
+    report = getattr(device, "error_stream", None) if (getattr(device, "instrument_id", None) or "error_stream" in vars(device)) else None
     if callable(report):
         report(message)
     else:
@@ -213,9 +239,13 @@ def _ledger(device, attrs: dict, sample: dict, key: str, instrument_id: str) -> 
     cannot be written is reported on the device's error stream, not raised: a caller that lost the key would take
     the frame again and double the real dose."""
     try:
-        record_frame(attrs, sample.get("sample_load_id"), key, instrument_id)
+        recorded = record_frame(attrs, sample.get("sample_load_id"), key, instrument_id)
     except Exception as exc:
         _report(device, f"the dose ledger did not record {key}: {type(exc).__name__}: {exc}")
+        return
+    if not recorded and callable(getattr(device, "frame_attrs", None)) and not attrs.get("dose_not_recorded"):
+        _report(device, f"the dose ledger did not record {key}: its attributes do not say where or how it was taken "
+                        f"({attrs.get('frame_attrs_error') or 'pass frame_attrs (or scan_frame_attrs) with the save'})")
 
 
 def save_acquisition_hdf5(path: str | Path, datasets: list[dict], file_attrs: dict | None = None) -> None:

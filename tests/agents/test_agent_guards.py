@@ -260,7 +260,7 @@ def test_a_plan_that_already_finished_in_this_request_is_not_run_again():
     assert json.loads(asyncio.run(middleware.awrap_tool_call(later, handler)).content)["job_id"] == "j2"
 
 
-def test_a_dose_limit_the_user_never_stated_is_taken_out_of_the_plan_and_the_reply_says_so():
+def test_a_dose_limit_the_user_never_stated_is_taken_out_only_where_the_endpoint_limits_dose_itself():
     from asyncroscopy.agents.guards import UserWordsMiddleware
 
     sent = []
@@ -269,10 +269,10 @@ def test_a_dose_limit_the_user_never_stated_is_taken_out_of_the_plan_and_the_rep
         sent.append(request.tool_call["args"])
         return ToolMessage(json.dumps({"job_id": "j1", "state": "done"}), tool_call_id="call-1", name="run_job")
 
-    def call(words, plan):
+    def call(words, plan, job_limits=("max_dose_e_per_a2",)):
         request = FakeToolRequest("run_job", {"device": "Mapper", "plan": plan})
         request.state = {"messages": [HumanMessage(words)]}
-        return json.loads(UserWordsMiddleware().wrap_tool_call(request, handler).content)
+        return json.loads(UserWordsMiddleware(job_limits=job_limits).wrap_tool_call(request, handler).content)
 
     invented = call("map a 600 nm square down to the angstrom", {"fov_m": 5.12e-8, "dose_budget_e_per_a2": 100})
     assert sent[-1]["plan"] == {"fov_m": 5.12e-8}
@@ -280,6 +280,9 @@ def test_a_dose_limit_the_user_never_stated_is_taken_out_of_the_plan_and_the_rep
 
     as_text = call("map it", json.dumps({"dose_budget_e_per_a2": 100.0, "size_m": [6e-7, 6e-7]}))
     assert json.loads(sent[-1]["plan"]) == {"size_m": [6e-7, 6e-7]} and "note" in as_text
+
+    unguarded = call("map a 600 nm square", {"fov_m": 5.12e-8, "dose_budget_e_per_a2": 100}, job_limits=())
+    assert sent[-1]["plan"] == {"fov_m": 5.12e-8, "dose_budget_e_per_a2": 100} and "note" not in unguarded
 
     stated = call("map it, at most 50 e/Å² anywhere", {"fov_m": 1.6e-7, "dose_budget_e_per_a2": 50})
     assert sent[-1]["plan"] == {"fov_m": 1.6e-7, "dose_budget_e_per_a2": 50} and "note" not in stated
@@ -325,3 +328,49 @@ def test_a_whole_sample_request_gets_the_sample_bounds_to_copy_and_only_they_pas
     request = FakeToolRequest("run_job", {"plan": {"size_m": [6e-8, 6e-8]}})
     request.state = {"messages": [HumanMessage(words)]}
     assert "get_parameters" in json.loads(blind.wrap_tool_call(request, handler).content)["error"]["message"]
+
+
+def test_a_call_tool_call_runs_as_the_tool_it_names_for_every_check_after_it():
+    from asyncroscopy.agents.guards import CallToolMiddleware, finished_job, tool_rounds
+    from asyncroscopy.agents.middleware import build_middleware
+
+    seen = []
+
+    def handler(request):
+        seen.append((request.tool_call["name"], request.tool_call["args"]))
+        return ToolMessage(json.dumps({"job_id": "j1", "state": "done"}), tool_call_id="call-1", name=request.tool_call["name"])
+
+    plan = {"device": "Mapper", "plan": {"size_m": [6e-7, 6e-7]}}
+    middleware = CallToolMiddleware([SimpleNamespace(name="run_job")])
+    middleware.wrap_tool_call(FakeToolRequest("call_tool", {"name": "run_job", "arguments": plan}), handler)
+    middleware.wrap_tool_call(FakeToolRequest("call_tool", {"name": "Unknown_tool", "arguments": {}}), handler)
+    assert seen == [("run_job", plan), ("call_tool", {"name": "Unknown_tool", "arguments": {}})]
+    history = [HumanMessage("map it"), AIMessage("", tool_calls=[{"name": "call_tool", "args": {"name": "run_job", "arguments": plan}, "id": "c1"}]),
+               ToolMessage(json.dumps({"job_id": "j1", "state": "done"}), tool_call_id="c1")]
+    assert finished_job(history, plan)["job_id"] == "j1" and tool_rounds(history)[0][0] == "run_job"
+    built = build_middleware(["job_wait"], prompt="p", tool_names={"call_tool"}, offered={"call_tool"}, tools=[])
+    assert isinstance(built[0], CallToolMiddleware)
+
+
+def test_the_run_ledger_records_the_tool_call_tool_ran():
+    from asyncroscopy.agents.goals import trace_from_messages
+    from asyncroscopy.agents.mcp_tools import McpServer
+
+    ledger = []
+    server = McpServer("http://unused/mcp", ledger=ledger)
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def call_tool(self, name, arguments, raise_on_error=False):
+            return SimpleNamespace(content=[SimpleNamespace(text="{}")], is_error=False, structured_content={})
+
+    server._client = Client
+    asyncio.run(server.call("call_tool", {"name": "DigitalTwin_correct", "arguments": {"request": [[1e-9], ["C1"]]}}))
+    assert ledger[0]["name"] == "DigitalTwin_correct" and ledger[0]["args"] == {"request": [[1e-9], ["C1"]]}
+    calls = trace_from_messages([AIMessage("", tool_calls=[{"name": "call_tool", "args": {"name": "run_job", "arguments": {"device": "M"}}, "id": "c1"}])])
+    assert [(c.name, c.args) for c in calls] == [("run_job", {"device": "M"})]

@@ -22,15 +22,25 @@ except ImportError:
     _AUTOSCRIPT_AVAILABLE = False
 
 
-def changes_z_or_tilt(current, target: tuple) -> bool:
-    """True when ``target`` (x, y, z, a[, b]; m and rad, None for an axis left alone) moves z or a tilt away
-    from ``current`` (an AutoScript StagePosition): such a move goes through absolute_move_safe."""
-    if not math.isclose(float(target[2]), float(current.z), rel_tol=0.0, abs_tol=1e-9):
+def changes_z_or_tilt(current, target: tuple, z_tolerance_m: float = 0.0, tilt_tolerance_rad: float = 0.0) -> bool:
+    """True when ``target`` (x, y, z, a[, b]; m and rad, None for an axis left alone) moves z or a tilt away from
+    ``current`` (an AutoScript StagePosition) by more than the stage's tolerance: such a move goes through
+    absolute_move_safe. The tolerances are the STAGE device's (``change_tolerances``); at 0 any difference counts."""
+    if target[2] is not None and abs(float(target[2]) - float(current.z)) > float(z_tolerance_m):
         return True
     for wanted, now in zip(target[3:], (current.a, current.b)):
-        if wanted is not None and (now is None or not math.isclose(float(wanted), float(now), rel_tol=0.0, abs_tol=1e-5)):
+        if wanted is not None and (now is None or abs(float(wanted) - float(now)) > float(tilt_tolerance_rad)):
             return True
     return False
+
+
+def _kept(value: float) -> float | None:
+    """An axis value for AutoScript: None (left where it is) for NaN."""
+    return None if math.isnan(value) else value
+
+
+def _radians(degrees: float) -> float | None:
+    return None if math.isnan(degrees) else math.radians(degrees)
 
 
 NO_HOST = ("the device property hardware_host is not set: give it in the stack YAML (devices.stage.properties.hardware_host, as configs/Spectra300.yaml does); "
@@ -158,9 +168,7 @@ class AutoScriptSTAGE(STAGE):
                 raise ValueError("Stage position must be [x, y, z, alpha, beta]")
 
             x, y, z, a, b = position
-            a = None if math.isnan(a) else math.radians(a)
-            b = None if math.isnan(b) else math.radians(b)
-            position = (x, y, z, a, b)
+            position = (_kept(x), _kept(y), _kept(z), _radians(a), _radians(b))
         else:
             if len(position) not in (4, 5):
                 raise ValueError("Stage position must be [x, y, z, alpha] or [x, y, z, alpha, beta]")
@@ -168,11 +176,11 @@ class AutoScriptSTAGE(STAGE):
                 raise ValueError(f"stage beta = {position[4]:.6g}, but the fitted holder has no beta tilt: give beta 0; the stage did not move")
 
             x, y, z, a = position[:4]
-            a = None if math.isnan(a) else math.radians(a)
-            position = (x, y, z, a)
+            position = (_kept(x), _kept(y), _kept(z), _radians(a))
 
         stage = self._microscope.specimen.stage
-        if changes_z_or_tilt(stage.position, position):
+        z_tolerance_m, tilt_tolerance_deg = self.change_tolerances()
+        if changes_z_or_tilt(stage.position, position, z_tolerance_m, math.radians(tilt_tolerance_deg)):
             stage.absolute_move_safe(position)
         else:
             stage.absolute_move(position)
@@ -200,9 +208,6 @@ class AutoScriptSTAGE(STAGE):
 # ----------------------------------------------------------------------
 # Server entry point
 # ----------------------------------------------------------------------
-
-AutoscriptSTAGE = AutoScriptSTAGE
-
 
 if __name__ == "__main__":
     AutoScriptSTAGE.run_server()

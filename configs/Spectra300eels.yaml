@@ -17,6 +17,8 @@ devices:
   corrector:
     class_name: CEOSCorrector
     module_name: asyncroscopy.instruments.electron_microscope.hardware.corrector_ceos
+    properties:
+      allow_writes: false  # as the Tuner's allow_corrector_writes: on only after first light's sign test
   data:      { module_name: asyncroscopy.data.data }
   eds:       { module_name: asyncroscopy.instruments.electron_microscope.detectors.eds }
   scan:      { module_name: asyncroscopy.instruments.electron_microscope.hardware.scan }
@@ -41,7 +43,7 @@ tango:
   reset_database_file: false
 
 tiled:
-  host: "${ASYNCROSCOPY_MICROSCOPE_HOST}"
+  host: 127.0.0.1  # Tiled runs with --public: loopback only, as in configs/Spectra300.yaml, which says how to serve other machines
   port: 9091
   acquisition_dir: outputs/tiled_acquisitions
   autostart: true

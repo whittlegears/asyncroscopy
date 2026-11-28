@@ -205,6 +205,8 @@ class ManagedProcess:
     command: list[str] | None = None  # The command that was run
     stdout_lines: deque = field(default_factory=lambda: deque(maxlen=1000))  # Stdout buffer
     stderr_lines: deque = field(default_factory=lambda: deque(maxlen=1000))  # Stderr buffer
+    depends_on: tuple[str, ...] = ()  # keys of the processes this one needs while it stops; it is stopped before them
+    stop_timeout: float | None = None  # seconds it gets to exit before a forced kill; None: the manager's timeout
 
     @property
     def pid(self) -> int:
@@ -266,9 +268,12 @@ class ProcessManager:
         command: list[str],
         env: dict[str, str] | None = None,
         cwd: Path | str | None = PROJECT_DIR,
+        depends_on: Iterable[str] = (),
+        stop_timeout: float | None = None,
         **kwargs: Any,
     ) -> ManagedProcess:
-        """Launches a child process, sets group/session execution, and records state."""
+        """Launches a child process, sets group/session execution, and records state. ``depends_on`` names the
+        processes it needs while it stops (shutdown_all stops it first); ``stop_timeout`` is how long it gets to exit."""
         popen_kwargs: dict = {"env": env, "cwd": cwd, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
         popen_kwargs.update(kwargs)
 
@@ -289,6 +294,8 @@ class ProcessManager:
             command=command,
             stdout_lines=deque(maxlen=self.max_output_lines),
             stderr_lines=deque(maxlen=self.max_output_lines),
+            depends_on=tuple(depends_on),
+            stop_timeout=stop_timeout,
         )
         self.active_processes.append(managed)
         self.history.append(managed)
@@ -337,7 +344,7 @@ class ProcessManager:
 
         self._send_kill_request(managed.process)
         try:
-            managed.process.wait(timeout=self.timeout)
+            managed.process.wait(timeout=self._stop_timeout(managed))
         except subprocess.TimeoutExpired:
             self._force_kill(managed.process)
             managed.process.wait(timeout=1.0)
@@ -346,8 +353,24 @@ class ProcessManager:
             self.active_processes.remove(managed)
             self.save()
 
+    def _stop_timeout(self, managed: ManagedProcess) -> float:
+        return float(self.timeout if managed.stop_timeout is None else managed.stop_timeout)
+
+    @staticmethod
+    def stop_waves(processes: list[ManagedProcess]) -> list[list[ManagedProcess]]:
+        """``processes`` in the order they are stopped: first those no other process still needs, then what they
+        needed, and so on. A cycle is stopped together."""
+        remaining, waves = list(processes), []
+        while remaining:
+            needed = {key for mp in remaining for key in mp.depends_on}
+            wave = [mp for mp in remaining if mp.key not in needed] or list(remaining)
+            waves.append(wave)
+            remaining = [mp for mp in remaining if mp not in wave]
+        return waves
+
     def shutdown_all(self) -> None:
-        """Performs a fast, concurrent shutdown of every tracked process."""
+        """Stops every tracked process in dependency order: a process that drives others (a job device driving the
+        instrument) is stopped and given its stop_timeout to finish before what it drives is asked to stop."""
         old_handler = None
         # Temporarily ignore Ctrl+C so a second press doesn't abort the cleanup
         if threading.current_thread() is threading.main_thread():
@@ -357,34 +380,8 @@ class ProcessManager:
                 pass
 
         try:
-            active = [mp for mp in self.active_processes if mp.running]
-
-            # Broadcast the kill signal to every process
-            for mp in reversed(active):
-                self._send_kill_request(mp.process)
-
-            # Wait for all of them concurrently with shared timeout
-            start_time = time.time()
-            for mp in reversed(active):
-                proc = mp.process
-                if proc.poll() is not None:
-                    continue
-
-                # Determine how much of the global timeout remains.
-                # If we have spent more time than allowed, provide a small wait
-                # to allow for immediate process exit before doing a forced kill.
-                elapsed = time.time() - start_time
-                rem = max(0.1, self.timeout - elapsed)
-
-                try:
-                    proc.wait(timeout=rem)
-                except subprocess.TimeoutExpired:
-                    self._force_kill(proc)
-                    try:
-                        proc.wait(timeout=1.0)
-                    except subprocess.TimeoutExpired:
-                        pass
-
+            for wave in self.stop_waves([mp for mp in self.active_processes if mp.running]):
+                self._stop_wave(wave)
             self.active_processes.clear()
             self._remove_state_file()
         finally:
@@ -395,15 +392,38 @@ class ProcessManager:
                 except (ValueError, AttributeError):
                     pass
 
+    def _stop_wave(self, wave: list[ManagedProcess]) -> None:
+        """Ask every process of ``wave`` to stop at once, wait for each up to its stop_timeout, then force the rest."""
+        for mp in wave:
+            self._send_kill_request(mp.process)
+        start_time = time.time()
+        for mp in wave:
+            if mp.process.poll() is not None:
+                continue
+            rem = max(0.1, self._stop_timeout(mp) - (time.time() - start_time))
+            try:
+                mp.process.wait(timeout=rem)
+            except subprocess.TimeoutExpired:
+                self._force_kill(mp.process)
+                try:
+                    mp.process.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+
     def _send_kill_request(self, proc: subprocess.Popen):
-        """Sends an initial termination request without blocking."""
+        """Sends an initial termination request without blocking. On Windows that is a Ctrl+Break to the process
+        group start_process made, which a device server handles like Ctrl+C (its delete_device runs); taskkill
+        without /F, which asks the windows to close, when that cannot be sent."""
         if os.name == "nt":
-            subprocess.Popen(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            )
+            try:
+                os.kill(proc.pid, getattr(signal, "CTRL_BREAK_EVENT"))
+            except (OSError, AttributeError, ValueError):
+                subprocess.Popen(
+                    ["taskkill", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                )
         else:
             try:
                 pgid = os.getpgid(proc.pid)
@@ -414,7 +434,7 @@ class ProcessManager:
     def _force_kill(self, proc: subprocess.Popen):
         """Escalates to a hard kill if the graceful request timed out."""
         if os.name == "nt":
-            pass # taskkill already does forced tree kill on Windows
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
         else:
             try:
                 pgid = os.getpgid(proc.pid)
@@ -428,14 +448,15 @@ class ProcessManager:
             return
 
         if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                capture_output=True,
-            )
+            self._send_kill_request(proc)
             try:
                 proc.wait(timeout=self.timeout)
             except subprocess.TimeoutExpired:
-                pass
+                self._force_kill(proc)
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
         else:
             try:
                 pgid = os.getpgid(proc.pid)

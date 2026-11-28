@@ -328,7 +328,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     def _focus_truth(self) -> dict:
         """The column's effective C1 at the beam position (specimen height included) and its A1, in metres."""
         ab = self._aberrations()
-        x, y = (float(v) for v in self._stage.true[:2] + self._image_shift)
+        x, y = (float(v) for v in self._stage.true[:2] + self._shift_on_stage())
         c1 = ab.get("C10", 0.0) * 1e-9 - float(self._specimen.height_at(x, y))
         a1 = [ab.get("C12a", 0.0) * 1e-9, ab.get("C12b", 0.0) * 1e-9]
         return {
@@ -459,7 +459,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
             a = np.deg2rad(self._scan_params.rotation_deg)
             x, y = np.cos(a) * x - np.sin(a) * y, np.sin(a) * x + np.cos(a) * y
         # The beam is placed in the frame of the scan. The image shift moves that frame with it, as on the instrument.
-        return self._stage.true_xy_at(t) + self._image_shift + np.array([x, y])
+        return self._stage.true_xy_at(t) + self._shift_on_stage() + np.array([x, y])
 
     def _areal_density(self, xy: np.ndarray) -> dict[str, float]:
         """Atoms per square angstrom of each element along the beam at a sample point."""

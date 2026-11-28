@@ -14,6 +14,7 @@ from pathlib import Path
 from tango import AttrWriteType, DevState, DevVarFloatArray
 from tango.server import Device, attribute, device_property
 
+from asyncroscopy.instruments.scanning_beam import property_value
 from asyncroscopy.utils.commands import action_hints_attribute, command
 from abc import abstractmethod
 
@@ -80,6 +81,15 @@ class STAGE(Device):
     high_tilt_deg = device_property(dtype=float, default_value=15.0, doc="Tilt (deg, alpha or beta) above which |z| is held to high_tilt_max_abs_z_m. Set from the fitted holder.")
     high_tilt_max_abs_z_m = device_property(dtype=float, default_value=1e-4, doc="Largest |z| (m) allowed while tilted beyond high_tilt_deg. Set from the fitted holder.")
     holder_file = device_property(dtype=str, default_value="", doc="Where set_holder records the installed holder, so a restart keeps it; blank: outputs/stage/<device name>_holder.json.")
+    z_resolution_m = device_property(
+        dtype=float, default_value=0.0,
+        doc="How far the reported z may be from where a move left it without z counting as changed (m), from the stage's "
+        "specification. 0: position_error_m; when that is 0 too, any difference counts and the move takes the safe path.",
+    )
+    tilt_resolution_deg = device_property(
+        dtype=float, default_value=0.0,
+        doc="The same for alpha and beta (deg). 0: any difference counts as a tilt change, so the move takes the safe path.",
+    )
     position_error_m = device_property(
         dtype=float, default_value=0.0,
         doc="1-sigma distance between where the stage lands and where it reports (m), from its specification; reported as "
@@ -214,9 +224,22 @@ class STAGE(Device):
         return float(self.position_error_m)
 
     def write_position(self, value: list[float]) -> None:
+        """Move to ``value``; NaN on an axis leaves it where it is (checked against the limits where it is)."""
         self._refuse_if_held()
-        self._check_limits(value)
-        self._write_position(value)
+        target = [float(v) for v in value]
+        if any(math.isinf(v) for v in target):
+            raise ValueError(f"stage position must be numbers, or NaN for an axis left where it is, got {target}; the stage did not move")
+        if any(math.isnan(v) for v in target):
+            here = [float(v) for v in self.read_position()]
+            self._check_limits([here[i] if math.isnan(v) and i < len(here) else v for i, v in enumerate(target)])
+        else:
+            self._check_limits(target)
+        self._write_position(target)
+
+    def change_tolerances(self) -> tuple[float, float]:
+        """(z in m, tilt in deg): how far the reported z and tilts may be from a target before the move counts as changing them."""
+        z = float(property_value(self, "z_resolution_m") or 0.0) or float(property_value(self, "position_error_m") or 0.0)
+        return z, float(property_value(self, "tilt_resolution_deg") or 0.0)
 
     def _refuse_if_held(self) -> None:
         for reason in (getattr(self, "_limits_conflict", None), getattr(self, "_frozen", None)):

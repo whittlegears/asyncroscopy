@@ -145,12 +145,14 @@ class TeamGraph:
         self.catalog = ToolCatalog.unknown()  # what the endpoint's tools are, read along with the tools
         self._tools: dict[str, list] | None = None
         self._all_names: set[str] = set()
+        self._all_tools: list = []
         self._has_mapper = True
 
     async def tools_by_role(self) -> dict[str, list]:
         if self._tools is None:
             tools = await self.config.tools(allow=["*"])
             self._all_names = {t.name for t in tools}
+            self._all_tools = list(tools)
             info = await self.config.info()
             self._has_mapper = bool(devices_of_kind(info, "map"))
             self.catalog = ToolCatalog.from_info(info)
@@ -174,7 +176,7 @@ class TeamGraph:
         # The claim check matters here too, because the step's answer becomes the next step's notes.
         middleware = build_middleware(self.config.middleware, prompt=prompt, tool_names=names, offered=self._all_names or names, tools=tools,
                                       memory=self.memory.notes_for, num_ctx=self.config.num_ctx, deadline=self.config.deadline,
-                                      catalog=self.catalog, profile=self.config.agent_profile())
+                                      catalog=self.catalog, profile=self.config.agent_profile(), every=self._all_tools or tools)
         return create_agent(self.config.chat_model(), tools, system_prompt=prompt, middleware=middleware)
 
     # nodes

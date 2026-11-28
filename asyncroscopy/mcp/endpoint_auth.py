@@ -216,10 +216,9 @@ def attach(server: MCPServer, raw: AuthSettings | dict | None) -> AuthSettings |
             name = context.message.name
             if token is None:
                 raise ToolError(f"{name} refused: this endpoint needs a valid bearer token (mcp.auth)")
-            names = [name]
-            if name == "call_tool":  # call_tool runs another tool, so the token needs that tool's role too
-                names.append(str((context.message.arguments or {}).get("name", "")))
-            for checked in names:
+            from asyncroscopy.mcp.agent_tools import called_tool
+
+            for checked in dict.fromkeys([name, called_tool(name, context.message.arguments)[0]]):
                 need = self._needs(checked)
                 if need not in roles:
                     scopes = ", ".join(settings.roles[need]) or "(none configured)"

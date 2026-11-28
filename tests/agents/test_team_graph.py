@@ -165,7 +165,7 @@ def test_a_specialist_gets_its_rules_the_notes_and_skills_found_for_each_call(mo
     analyst_tools = [tool(n) for n in TOOL_NAMES if role_of(n) in ("analyst", "shared")]
     graph.specialist("analyst", analyst_tools, "find the 3 most interesting regions on map_r1_map", ["[operator] ran map -> map_r1.h5"])
     assert captured["prompt"].startswith(team.ROLE_PROMPTS["analyst"]) and "map_r1.h5" in captured["prompt"]
-    skills = captured["middleware"][0]
+    skills = next(m for m in captured["middleware"] if type(m).__name__ == "SkillMiddleware")
     update = skills.before_model({"messages": [HumanMessage("find the 3 most interesting regions on map_r1_map")]}, None)
     assert update["skills_applied"][0]["skill"] == "explore_regions"
 
