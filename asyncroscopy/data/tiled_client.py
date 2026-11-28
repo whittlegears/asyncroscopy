@@ -175,6 +175,11 @@ def uri_from_data_device(address: str) -> str:
         cached = _uris.get(address)
     if cached is not None and time.monotonic() - cached[1] < URI_CACHE_S:
         return cached[0]
+    if not str(address or "").strip():  # no DATA device configured: nothing to ask, and DeviceProxy("") is not an answer
+        fallback = settings.get().tiled_uri
+        if fallback:
+            return fallback
+        raise TiledUnavailable("no DATA device is configured, so there is no Tiled address to read data from")
     try:
         from tango import DeviceProxy
 

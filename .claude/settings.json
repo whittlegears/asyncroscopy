@@ -2,11 +2,11 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*",
+        "matcher": ".*",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/agent_gate.py\"",
+            "command": "py=$(command -v python3 || command -v python) && \"$py\" -I -c \"$(git -C \"$CLAUDE_PROJECT_DIR\" show HEAD:scripts/agent_gate.py)\"",
             "timeout": 3600
           }
         ]

@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+import tango.server
 from tango.test_context import MultiDeviceTestContext
 
 from asyncroscopy.mcp.mcp_server import MCPServer
@@ -49,6 +51,58 @@ def prop_path(path: str | os.PathLike) -> str:
     return rest.replace("\\", "/")
 
 
+def hosted_name(address: object) -> str:
+    """A device address as the name a no-database context hosts: the first value of a list, without a
+    ``tango://host:port/`` prefix or a ``#dbase=no`` suffix, lower-cased (Tango names are not case-sensitive)."""
+    if isinstance(address, (list, tuple)):
+        address = address[0] if address else ""
+    text = str(address or "").strip()
+    text = re.sub(r"^tango://[^/]+/", "", text, flags=re.I)
+    return text.split("#", 1)[0].strip().lower()
+
+
+def device_addresses(cls: type, properties: dict) -> dict[str, tuple[str, str]]:
+    """Every ``*_device_address`` a device of ``cls`` would use with ``properties``: {name: (address, "set" or
+    "class default")}. Includes a Mapper's instrument-profile settings, which are addresses its jobs connect to too."""
+    declared = {name: getattr(cls, name).default_value for name in dir(cls)
+                if name.endswith("_device_address") and isinstance(getattr(cls, name, None), tango.server.device_property)}
+    profile = getattr(cls, "instrument_profile", None)
+    if isinstance(profile, tango.server.device_property):
+        from asyncroscopy.jobs.mapping.profile import PROFILES
+
+        chosen = hosted_name(properties.get("instrument_profile", profile.default_value)) or "stem"
+        settings = PROFILES.get(chosen).settings
+        declared.update({name: setting.default for name, setting in settings.items() if name.endswith("_device_address")})
+    return {name: (properties[name] if name in properties else default, "set" if name in properties else "class default")
+            for name, default in declared.items()}
+
+
+def dangling_device_addresses(devices_info: list[dict]) -> list[str]:
+    """Every device address in ``devices_info`` that names a device the context does not host. Blank means "none
+    configured" and is allowed.
+
+    A no-database context has nothing to resolve another name against. A job worker thread that builds a DeviceProxy
+    to one while other Tango threads run has crashed the interpreter on Linux CI (exit 139) instead of raising: the
+    Mapper's default SAMPLE address did exactly that, mid-test.
+    """
+    hosted = {hosted_name(device["name"]) for group in devices_info for device in group["devices"]}
+    dangling = []
+    for group in devices_info:
+        for device in group["devices"]:
+            for name, (address, source) in device_addresses(group["class"], device.get("properties") or {}).items():
+                target = hosted_name(address)
+                if target and target not in hosted:
+                    dangling.append(f"{device['name']}.{name} = {address!r} ({source})")
+    return dangling
+
+
+def refuse_dangling_device_addresses(devices_info: list[dict]) -> None:
+    dangling = dangling_device_addresses(devices_info)
+    if dangling:
+        raise RuntimeError("devices in this test context point at devices it does not host; add the device to the "
+                           "context or set the address blank:\n  " + "\n  ".join(dangling))
+
+
 _in_process_started = False  # Tango allows one in-process device server per interpreter
 _process_open = 0  # Tango allows none while a process=True context is open
 
@@ -63,6 +117,7 @@ def instrument_context(devices_info: list[dict], process: bool = False, startup_
     how long the devices may take to start (PyTango's default is 5 s; a large twin sample takes longer).
     """
     global _in_process_started, _process_open
+    refuse_dangling_device_addresses(devices_info)
     if _in_process_started or (_process_open and not process):
         raise RuntimeError(
             "Tango allows one in-process instrument_context per Python interpreter, and no other context "
@@ -121,13 +176,17 @@ def mcp_server_for(
     serve ``server.mcp.http_app()`` and call it with tokens from startup_scripts/dev_tokens.py.
     """
     names = [device["name"] for group in devices_info for device in group["devices"]]
+    # The DATA device the context hosts, if any. A name it does not host has nothing to resolve against without a
+    # database, and the data tools' worker thread that tried crashed the interpreter (exit 139) instead of raising.
+    data = next((device["name"] for group in devices_info for device in group["devices"]
+                 if getattr(group["class"], "__name__", "") == "DATA"), "")
     server = TestMCPServer(
         "test",
         "localhost",
         0,
         blocked_classes=["DataBase", "DServer"],
         needs_approval={},
-        data_device_address="asyncroscopy/data/default",
+        data_device_address=data,
         verbose=False,
         endpoint_role=endpoint_role,
         risk_overrides=risk_overrides,

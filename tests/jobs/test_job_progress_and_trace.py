@@ -66,21 +66,19 @@ for k in range(100000):
     print(k, flush=True)
 """
     process = subprocess.Popen([sys.executable, "-c", writer], stdout=subprocess.PIPE, text=True)
-    writer_process = psutil.Process(int(process.stdout.readline()))
+    first = process.stdout.readline()
+    assert first.strip().isdigit(), f"the writer did not start: {first!r}"
+    writer_process = psutil.Process(int(first))
     written = -1
     deadline = time.time() + 60
     while written < 20 and time.time() < deadline:
         written = int(process.stdout.readline())
-    # On Windows the venv's python.exe is a launcher with a child interpreter.
-    # Kill the whole tree as a device server crash would.
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
-    else:
-        process.kill()
-    process.wait()
-    # taskkill returns once the kill is requested, and the launcher can exit before the interpreter under it. Until that
-    # interpreter is gone it still holds the HDF5 file lock (Win32 error 33 on open).
+    # Kill the interpreter that writes the file, as a device server crash would. On Windows the venv's python.exe is a
+    # launcher, so that interpreter is not the process Popen started, and until it is gone it holds the HDF5 file lock
+    # (Win32 error 33 on open). Killing it directly does not depend on taskkill reaching it through the process tree.
+    writer_process.kill()
     writer_process.wait(timeout=30)
+    process.wait(timeout=30)
     with h5py.File(path, "r") as h5:
         done = np.flatnonzero(h5["written"][()])
         assert len(done) >= written + 1
