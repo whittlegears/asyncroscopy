@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "for py in python3 python; do \"$py\" -c '' 2>/dev/null && break; py=; done; [ -n \"$py\" ] || { echo 'agent gate: no working python3 or python on PATH, so commits are not checked' >&2; exit 1; }; \"$py\" -I -c \"$(git -C \"$CLAUDE_PROJECT_DIR\" show HEAD:scripts/agent_gate.py)\"",
+            "command": "for py in python3 python; do \"$py\" -c '' 2>/dev/null && break; py=; done; [ -n \"$py\" ] || { echo 'agent gate: no working python3 or python on PATH, so commits are not checked' >&2; exit 1; }; d=$(mktemp -d) || exit 1; git -C \"$CLAUDE_PROJECT_DIR\" show HEAD:scripts/agent_gate.py > \"$d/agent_gate.py\" 2>/dev/null || { rm -rf \"$d\"; exit 0; }; \"$py\" -I \"$d/agent_gate.py\"; s=$?; rm -rf \"$d\"; exit $s",
             "timeout": 3600
           }
         ]
