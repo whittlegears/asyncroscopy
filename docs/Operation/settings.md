@@ -27,7 +27,7 @@ Every `ASYNCROSCOPY_*` variable is read in one place, `asyncroscopy/settings.py`
 | `ASYNCROSCOPY_TILED_API_KEY` | Tiled API key | `secret` |
 | `TILED_API_KEY` | Tiled's own name for the key; the analysis server uses it when the one above is unset | none |
 | `ASYNCROSCOPY_MODEL` | Model tag or provider model name | the agent profile's |
-| `ASYNCROSCOPY_MODEL_PROVIDER` | `ollama`, or any `init_chat_model` provider | the agent profile's |
+| `ASYNCROSCOPY_MODEL_PROVIDER` | `ollama`, or any `init_chat_model` provider (`openai`, `anthropic`, `google_genai`; docs/MCP/agent_mcp_server.md); the agent server's `agent.model_provider` comes first | the agent profile's |
 | `ASYNCROSCOPY_NUM_CTX` | Ollama context window | the agent profile's |
 | `OLLAMA_HOST` | Ollama server (the name the Ollama client reads): ChatOllama and the agent server's check that Ollama is running | `http://localhost:11434` |
 | `ASYNCROSCOPY_AGENT_PROFILE` | Agent profile: a name in `agents/profiles`, or a YAML path | `capable` (gemma4:31b) |

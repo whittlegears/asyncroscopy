@@ -543,7 +543,8 @@ class TestAgentMCPServerTools:
         server.swarm._model = None
 
         assert asyncio.run(server.query_agent("map it", graph="general", model="gemma4:31b")) == "graph"
-        graphs.assert_awaited_once_with("general", "map it", model="gemma4:31b")
+        graphs.assert_awaited_once_with("general", "map it", config=server.swarm.config)
+        assert server.swarm.config.model == "gemma4:31b"
         assert server.swarm.model == "gemma4:31b" and server.swarm.ready and server.swarm.startup_error is None
         assert asyncio.run(server.query_agent("hello", model="gemma4:31b")) == "swarm"
         assert made == ["gemma4:31b"]  # made once, kept while the model name is the same

@@ -30,6 +30,7 @@ class AgentConfig:
     """How an agent reaches the endpoints, and what one run carries with every call.
 
     ``model``, ``model_provider``, ``num_ctx`` and ``middleware`` left as None take the agent profile's values.
+    ``base_url`` is the model server; None leaves it to the provider's own setting (OLLAMA_HOST, OPENAI_BASE_URL, ...).
     ``analysis_url`` None means the analysis server the instrument endpoint reports (``ASYNCROSCOPY_ANALYSIS_URL``
     overrides it). ``token`` is a bearer token sent to both endpoints; with ``mcp.auth`` the endpoint takes the caller
     from it. ``run_id`` lets the server spot a retried run_job, since agents open a new MCP session per call.
@@ -42,6 +43,7 @@ class AgentConfig:
     model: str | None = None
     model_provider: str | None = None
     num_ctx: int | None = None
+    base_url: str | None = None
     middleware: list[str] | None = None
     temperature: float = 0.0
     mcp_url: str = DEFAULT_MCP_URL
@@ -89,14 +91,21 @@ class AgentConfig:
         return config
 
     def chat_model(self) -> BaseChatModel:
-        """The chat model. Ollama always gets an explicit num_ctx: its default silently truncates tool descriptions."""
+        """The chat model, the one way every agent here makes it (the swarm and the named graphs).
+
+        "ollama" is ChatOllama; any other ``model_provider`` goes through LangChain's ``init_chat_model``
+        ("openai", "anthropic", "google_genai", ...), whose package must be installed (docs/MCP/agent_mcp_server.md).
+        Only Ollama gets ``num_ctx`` and ``reasoning=False``: they are Ollama options, and its default context silently
+        truncates tool descriptions. The other providers take no such options.
+        """
+        server = {"base_url": self.base_url} if self.base_url else {}
         if self.model_provider == "ollama":
             from langchain_ollama import ChatOllama
 
-            return ChatOllama(model=self.model, temperature=self.temperature, num_ctx=self.num_ctx, reasoning=False)
+            return ChatOllama(model=self.model, temperature=self.temperature, num_ctx=self.num_ctx, reasoning=False, **server)
         from langchain.chat_models import init_chat_model
 
-        return init_chat_model(model=self.model, model_provider=self.model_provider, temperature=self.temperature)
+        return init_chat_model(model=self.model, model_provider=self.model_provider, temperature=self.temperature, **server)
 
     def for_run(self, **changes: Any) -> AgentConfig:
         """A copy for another agent run: a new run id and ledger (and any other changes, e.g. caller)."""

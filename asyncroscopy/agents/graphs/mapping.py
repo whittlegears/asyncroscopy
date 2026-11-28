@@ -28,7 +28,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from asyncroscopy import settings
 from asyncroscopy.agents.config import AgentConfig
-from asyncroscopy.agents.goals import DOSE
+from asyncroscopy.agents.goals import DOSE, content_text
 from asyncroscopy.agents.mcp_tools import McpServer, result_text
 from asyncroscopy.contracts import load, validate
 from asyncroscopy.core.names import devices_of_kind
@@ -189,7 +189,7 @@ class MappingGraph:
             model = self.config.chat_model()
             reply = await model.ainvoke([SystemMessage(plan_prompt(context)), HumanMessage(state.get("request", "map the sample"))])
             try:
-                plan = _parse_json(reply.content if isinstance(reply.content, str) else str(reply.content))
+                plan = _parse_json(content_text(reply.content))
             except (ValueError, json.JSONDecodeError):
                 plan = {}
         score = bool(plan.pop("score", state.get("score", False)))

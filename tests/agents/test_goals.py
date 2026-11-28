@@ -337,7 +337,7 @@ def test_agent_server_goal_accepts_text_or_json(monkeypatch):
 
     seen = []
 
-    async def fake_run_goal_text(goal, worker="team", model=None):
+    async def fake_run_goal_text(goal, worker="team", config=None):
         seen.append((goal, worker))
         return "Goal reached.", True
 

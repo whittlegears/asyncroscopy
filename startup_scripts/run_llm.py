@@ -28,13 +28,27 @@ from startup_scripts.lifecycle import add_lifecycle_args, install_shutdown_handl
 DEFAULT_CONFIG_PATH = PROJECT_DIR / 'configs' / 'gemma-llm.yaml'
 default_profile = profile_data(PROFILES / f'{DEFAULT_PROFILE_NAME}.yaml')
 
-AGENT_EXTRAS = ('agent', 'ollama')
-AGENT_EXTRA_MODULES = ('langgraph', 'langchain_mcp_adapters', 'langchain_ollama')
+AGENT_EXTRAS = ('agent',)
+AGENT_EXTRA_MODULES = ('langgraph', 'langchain_mcp_adapters', 'langchain_openai')
+provider_extras = {
+    'ollama': ('ollama', 'langchain_ollama'),
+    'anthropic': ('anthropic', 'langchain_anthropic'),
+    'google_genai': ('google-genai', 'langchain_google_genai'),
+}
 
 
-def agent_extras_installed() -> bool:
-    """True when the agent extras are importable here, so the child need not sync."""
-    return all(importlib.util.find_spec(name) is not None for name in AGENT_EXTRA_MODULES)
+def agent_extras(provider: str) -> tuple[str, ...]:
+    """The pyproject extras the agent server needs for ``provider``: the agent extra, and the provider's own when it
+    has one (openai's package is in the agent extra)."""
+    extra = provider_extras.get(provider)
+    return AGENT_EXTRAS + ((extra[0],) if extra else ())
+
+
+def agent_extras_installed(provider: str) -> bool:
+    """True when the agent extras for ``provider`` are importable here, so the child need not sync."""
+    extra = provider_extras.get(provider)
+    modules = AGENT_EXTRA_MODULES + ((extra[1],) if extra else ())
+    return all(importlib.util.find_spec(name) is not None for name in modules)
 
 
 TITLE = 'Asyncroscopy Agent Startup'
@@ -49,9 +63,11 @@ SETTINGS = [
     Setting('agent.allowed_hosts', 'list', [], section='Agent MCP server', label='Allowed hosts',
             help='Names besides the HTTP host and localhost that requests may give as Host or Origin, such as a proxy\'s.'),
     Setting('agent.model', default=default_profile['model'], section='Model'),
-    Setting('agent.model_provider', default=default_profile['model_provider'], section='Model', label='Provider'),
+    Setting('agent.model_provider', default=default_profile['model_provider'], section='Model', label='Provider',
+            choices=('ollama', 'openai', 'anthropic', 'google_genai')),
+    Setting('agent.base_url', section='Model', label='Model server URL'),
+    Setting('agent.num_ctx', 'int', section='Model', label='Context length (Ollama)'),
     Setting('agent.max_steps', 'int', 10, section='Model', label='Max steps'),
-    Setting('agent.use_init_chat_model', 'bool', False, section='Model', label='Use init_chat_model'),
     Setting('agent.startup_agents', 'yaml', [], section='Agents', label='Startup agents'),
     Setting('agent.workflows', 'bool', True, section='Workflows', label='Run workflows here',
             help='Workflow tools (list_workflows, run_workflow, ...) in the agent process, the one place workflows run. '
@@ -78,8 +94,9 @@ class AgentConfig:
     mcp_urls: list[str] = field(default_factory=list)
     model: str = default_profile["model"]
     model_provider: str = default_profile["model_provider"]
+    base_url: str | None = None
+    num_ctx: int | None = None
     max_steps: int = 10
-    use_init_chat_model: bool = False
     startup_agents: list[dict] = field(default_factory=list)
     workflows: bool = True
     workflows_hardware: bool = False
@@ -138,8 +155,9 @@ def load_config(path: Path) -> Config:
             mcp_urls=[str(url) for url in values['agent.mcp_urls']],
             model=values['agent.model'],
             model_provider=values['agent.model_provider'],
+            base_url=values['agent.base_url'] or None,
+            num_ctx=values['agent.num_ctx'],
             max_steps=values['agent.max_steps'],
-            use_init_chat_model=values['agent.use_init_chat_model'],
             startup_agents=[dict(entry) for entry in startup_agents],
             workflows=bool(values['agent.workflows']) or bool(values['agent.workflows_hardware']),
             workflows_hardware=bool(values['agent.workflows_hardware']),
@@ -175,13 +193,15 @@ def build_command(config: Config) -> list[str]:
         str(agent.max_steps),
         '--startup-agents-json',
         json.dumps(agent.startup_agents),
-        extras=AGENT_EXTRAS,
-        sync=not agent_extras_installed(),
+        extras=agent_extras(agent.model_provider),
+        sync=not agent_extras_installed(agent.model_provider),
     )
     if agent.endpoint_role != 'agent':
         command += ['--endpoint-role', agent.endpoint_role]
-    if agent.use_init_chat_model:
-        command.append('--use-init-chat-model')
+    if agent.base_url:
+        command += ['--base-url', agent.base_url]
+    if agent.num_ctx is not None:
+        command += ['--num-ctx', str(agent.num_ctx)]
     if agent.allowed_hosts:
         command += ['--allowed-hosts-json', json.dumps(agent.allowed_hosts)]
     if any(agent.urls.values()):
@@ -217,7 +237,8 @@ def run_interactive(config: Config) -> int:
         model_provider=config.agent.model_provider,
         max_steps=config.agent.max_steps,
         startup_agents=[Agent(**entry) for entry in config.agent.startup_agents],
-        use_init_chat_model=config.agent.use_init_chat_model,
+        num_ctx=config.agent.num_ctx,
+        base_url=config.agent.base_url,
     )
     asyncio.run(swarm.start(config.agent.mcp_urls))
 

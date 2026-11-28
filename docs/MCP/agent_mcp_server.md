@@ -48,8 +48,9 @@ agent:
   http_port: 8002
   model: "gemma4:31b"
   model_provider: "ollama"
+  # base_url: "http://127.0.0.1:11434"   # optional: the model server
+  # num_ctx: 32768                       # optional, Ollama only: the context length
   max_steps: 10
-  use_init_chat_model: false
   mcp_urls:
     - "http://127.0.0.1:8000/mcp"
   startup_agents:
@@ -64,13 +65,46 @@ A person reviews, approves and rejects workflows through a second, separate endp
 operator endpoint (`agent.endpoint_role: operator`, `configs/workflow_operator.yaml`, port 8004). It has no swarm and
 no model, and the agent server above never offers its tools; [Workflow approval](workflow_approval.md) is its contract.
 
-`mcp_urls` is the only link to the instrument stack. `use_init_chat_model: true` initializes through LangChain's `init_chat_model` using `model` and `model_provider` instead of a local Ollama model.
+`mcp_urls` is the only link to the instrument stack.
+
+## Choosing the Model Provider
+
+`model_provider` picks who runs `model`. The swarm (`query_agent` with no graph) and the named graphs (`mapping`,
+`general`, `team`, and goals) make their model in one place, `AgentConfig.chat_model()`
+(`asyncroscopy/agents/config.py`), from the same settings, so they always use the same provider, server and model.
+A `model` sent with `query_agent` replaces the model name only; the provider and server stay the configured ones.
+
+| `model_provider` | LangChain class | Extra to install | What it needs |
+| --- | --- | --- | --- |
+| `ollama` (default) | `ChatOllama` | `ollama` | A running Ollama with the model pulled. The server is `OLLAMA_HOST` (default `http://localhost:11434`) unless `base_url` is set. |
+| `openai` | `ChatOpenAI` | none (in `agent`) | `OPENAI_API_KEY`. Any OpenAI-compatible server (vLLM, llama.cpp, LM Studio) works with `base_url` set to its `/v1` address, or with `OPENAI_BASE_URL`; such a server still needs some value in `OPENAI_API_KEY`. |
+| `anthropic` | `ChatAnthropic` | `anthropic` | `ANTHROPIC_API_KEY`. The server is `base_url`, else `ANTHROPIC_API_URL` or `ANTHROPIC_BASE_URL`, else Anthropic's API. |
+| `google_genai` | `ChatGoogleGenerativeAI` | `google-genai` | `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) for the Gemini Developer API; `GOOGLE_GENAI_USE_VERTEXAI=true` with Google Cloud credentials for Vertex AI. |
+
+Any other provider name LangChain's `init_chat_model` knows also works once its package is installed by hand. The
+key variables above are the ones each LangChain package reads; asyncroscopy reads none of them, so keep keys out of
+the YAML.
+
+`run_llm.py` starts the server with the `agent` extra and the provider's own extra from the table, so with `uv` the
+package is installed on first start. To install it beforehand, name every extra you want in one command, for example:
+
+```bash
+uv sync --extra agent --extra ollama --extra anthropic --extra google-genai
+```
+
+`num_ctx` (and `reasoning=False`) go to Ollama only; the hosted providers take no such options. The named graphs'
+skill middleware still uses `num_ctx` (the agent profile's unless set) to cap how much of the prompt and conversation
+is sent (`guards.context_chars`), whatever the provider, so a hosted model with a larger window is capped at it.
+
+Anthropic and Gemini reply with a list of content blocks (text, thinking, tool use) when a reply carries a tool call
+or thinking. The agents keep only the text blocks wherever they read a reply as text
+(`asyncroscopy.agents.goals.content_text`).
 
 ## Tools
 
 | Tool | Signature | Purpose |
 | --- | --- | --- |
-| `query_agent` | `(prompt: str, include_transcript: bool, graph: str, goal: bool, model: str) -> str` | Run the swarm (or the named graph) and return its response. `model` runs it on that model, a name under the server's provider (Ollama by default), instead of the server's own; SciAgentGUI sends the Ollama model chosen there. |
+| `query_agent` | `(prompt: str, include_transcript: bool, graph: str, goal: bool, model: str) -> str` | Run the swarm (or the named graph) and return its response. `model` runs it on that model, a name under the server's provider (Ollama by default), instead of the server's own; SciAgentGUI sends the Ollama model chosen there. The swarm and the named graphs use the same provider and model. |
 | `spawn_agent` | `(config: str) -> str` | Add a worker; returns its name, or `""` on failure. |
 | `list_agents` | `() -> list[str]` | Names of the agents in the swarm. |
 | `list_agent_tools` | `() -> str` | JSON list of the inherited MCP tool names. |

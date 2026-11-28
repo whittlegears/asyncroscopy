@@ -84,6 +84,14 @@ ollama = [
     "langchain_ollama"
 ]
 
+anthropic = [
+    "langchain-anthropic"
+]
+
+google-genai = [
+    "langchain-google-genai"
+]
+
 # Tests, lint, the docs build, LangGraph Studio (`uv run langgraph dev`) and other developer tools:
 #     uv sync --extra agent --extra ollama --extra dev
 dev = [

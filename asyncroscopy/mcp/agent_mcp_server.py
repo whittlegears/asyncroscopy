@@ -79,10 +79,11 @@ class AgentMCPServer:
         name: str,
         mcp_urls: list[str],
         model: str | None = None,
-        model_provider: str = "ollama",
+        model_provider: str | None = None,
         max_steps: int | None = None,
         startup_agents: list[Agent] | None = None,
-        use_init_chat_model: bool = False,
+        num_ctx: int | None = None,
+        base_url: str | None = None,
         verbose: bool = True,
         workflows: bool = True,
         workflows_hardware: bool = False,
@@ -95,10 +96,13 @@ class AgentMCPServer:
             name (str): Display name for this MCP server instance.
             mcp_urls (list[str]): Streamable-HTTP MCP endpoints the swarm inherits tools from.
             model (str): Model name, interpreted by ``model_provider``.
-            model_provider (str): Provider passed to LangChain's ``init_chat_model``.
+            model_provider (str): "ollama", or a provider of LangChain's ``init_chat_model`` ("openai", "anthropic",
+                "google_genai", ...). The swarm and the named graphs both make their model from it
+                (``AgentConfig.chat_model``).
             max_steps (int): LangGraph recursion limit per query; None: the swarm's default.
             startup_agents (list[Agent], optional): Agents to preload at startup.
-            use_init_chat_model (bool): Use ``init_chat_model`` instead of ChatOllama.
+            num_ctx (int): Ollama's context length; None: the agent profile's.
+            base_url (str): The model server; None leaves it to the provider's own setting (OLLAMA_HOST, OPENAI_BASE_URL, ...).
             verbose (bool): If True, print model and MCP connection progress. Defaults to True.
             workflows (bool): Run workflows in this process and offer their tools here and to the agents (default).
                 This is the one process workflows run in. They drive the first of ``mcp_urls``.
@@ -135,7 +139,8 @@ class AgentMCPServer:
             model=model,
             model_provider=model_provider,
             startup_agents=startup_agents,
-            use_init_chat_model=use_init_chat_model,
+            num_ctx=num_ctx,
+            base_url=base_url,
             verbose=verbose,
             **({} if max_steps is None else {"max_steps": max_steps}),
         )
@@ -238,7 +243,8 @@ class AgentMCPServer:
         until the goal is checked as met from the servers' replies, retrying
         with feedback within the budget; the reply starts with whether it was met.
         model: the model to run on, a name under this server's provider (Ollama by default), such as the one the
-        client has chosen; "" keeps the server's (ASYNCROSCOPY_MODEL, else the agent profile's).
+        client has chosen; "" keeps the server's (its config's, else ASYNCROSCOPY_MODEL, else the agent profile's).
+        The swarm and the named graphs run on the same provider and model.
         If `include_transcript` is true (default), the routing decisions,
         tool calls, and generated text will also be included above the final answer.
         Images the tools returned on the way (a segmentation, the atoms found) come after the answer as image blocks,
@@ -255,9 +261,9 @@ class AgentMCPServer:
                 if goal:
                     stripped = prompt.strip()
                     spec = json.loads(stripped) if stripped.startswith("{") else stripped
-                    answer = (await run_goal_text(spec, graph if graph in ("team", "general") else "team", model=self.swarm.model))[0]
+                    answer = (await run_goal_text(spec, graph if graph in ("team", "general") else "team", config=self.swarm.config))[0]
                 elif graph:
-                    answer = await run_named_graph(graph, prompt, model=self.swarm.model)
+                    answer = await run_named_graph(graph, prompt, config=self.swarm.config)
                 else:
                     answer = await self.swarm.query(prompt, include_transcript=include_transcript)
         if held:
@@ -322,10 +328,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--http-port", type=int, required=True)
     parser.add_argument("--mcp-urls-json", default=json.dumps([DEFAULT_MCP_URL]))
     parser.add_argument("--model", default=None, help="Model name; default: the default agent profile's model.")
-    parser.add_argument("--model-provider", default="ollama")
+    parser.add_argument("--model-provider", default=None, help="ollama, or an init_chat_model provider; default: the agent profile's.")
     parser.add_argument("--max-steps", type=int, default=None, help="Recursion limit per query; default: the swarm's.")
     parser.add_argument("--startup-agents-json", default="[]")
-    parser.add_argument("--use-init-chat-model", action="store_true")
+    parser.add_argument("--num-ctx", type=int, default=None, help="Ollama's context length; default: the agent profile's.")
+    parser.add_argument("--base-url", default=None, help="The model server; default: the provider's own setting (OLLAMA_HOST, ...).")
     parser.add_argument("--no-workflows", dest="workflows", action="store_false",
                         help="Do not run workflows here. By default this process runs them on simulated stacks and offers their tools "
                              "(list_workflows, run_workflow, ...).")
@@ -372,7 +379,8 @@ def main(argv: list[str] | None = None) -> int:
         model_provider=args.model_provider,
         max_steps=args.max_steps,
         startup_agents=[Agent(**agent) for agent in json.loads(args.startup_agents_json)],
-        use_init_chat_model=args.use_init_chat_model,
+        num_ctx=args.num_ctx,
+        base_url=args.base_url,
         verbose=not args.quiet,
         workflows=args.workflows,
         workflows_hardware=args.workflows_hardware,

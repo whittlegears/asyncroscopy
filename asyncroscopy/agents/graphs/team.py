@@ -36,7 +36,7 @@ from asyncroscopy import settings
 from asyncroscopy.core.names import devices_of_kind
 from asyncroscopy.agents.catalog import ToolCatalog
 from asyncroscopy.agents.config import AgentConfig
-from asyncroscopy.agents.goals import Call, Facts, trace_from_messages
+from asyncroscopy.agents.goals import Call, Facts, content_text, trace_from_messages
 from asyncroscopy.agents.graphs import map_rule, run_keeping_partial
 from asyncroscopy.agents.memory import Memory
 from asyncroscopy.agents.middleware import build_middleware
@@ -179,7 +179,7 @@ class TeamGraph:
         agents = "\n".join(line for r, line in AGENT_LINES.items() if r in roles)
         try:
             reply = await self.config.chat_model().ainvoke([SystemMessage(PLAN_PROMPT.format(agents=agents, max_steps=MAX_STEPS)), HumanMessage(state["request"])])
-            steps = _parse_json(reply.content if isinstance(reply.content, str) else str(reply.content)).get("steps") or []
+            steps = _parse_json(content_text(reply.content)).get("steps") or []
             steps = [{"agent": str(s["agent"]).lower(), "task": str(s["task"])} for s in steps if isinstance(s, dict) and s.get("task")]
             steps = [s for s in steps if s["agent"] in roles][:MAX_STEPS]
         except Exception:
@@ -204,7 +204,7 @@ class TeamGraph:
         messages, applied = result.get("messages", []), result.get("skills_applied") or []
         calls = trace_from_messages(messages)
         facts = Facts.from_calls(calls, self.catalog)
-        said = messages[-1].content if messages and isinstance(messages[-1].content, str) else ""
+        said = content_text(messages[-1].content) if messages else ""
         if not failed and calls and all(c.error for c in calls):
             failed = f"every call failed; last: {calls[-1].name}: {calls[-1].result[:300]}"
         note = f"[{step['agent']}] {step['task'][:120]} -> " + (f"FAILED: {failed}" if failed else said[:500]) + f" (facts: {facts.summary()})"
@@ -222,7 +222,7 @@ class TeamGraph:
                 SystemMessage(REPORT_PROMPT),
                 HumanMessage(f"Request: {state['request']}\n\nNotes:\n{notes}\n\nFacts from the servers: {facts.summary()}"),
             ])
-            answer = reply.content if isinstance(reply.content, str) else str(reply.content)
+            answer = content_text(reply.content)
         except Exception:
             log.warning("the report model failed; answering with the step notes", exc_info=True)
             answer = ""

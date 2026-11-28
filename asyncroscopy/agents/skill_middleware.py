@@ -61,7 +61,7 @@ from langchain.agents.middleware.types import ModelCallResult, ModelRequest, Mod
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.runtime import Runtime
 
-from asyncroscopy.agents.goals import MAP_KEY, NEW_MAP
+from asyncroscopy.agents.goals import MAP_KEY, NEW_MAP, content_text
 from asyncroscopy.agents.guards import REPEAT_NOTE, context_chars, is_request, fit_messages, looping, stop_message, tool_rounds, tools_chars
 from asyncroscopy.agents.profile import SkillLimits, ToolGate, held_back
 from asyncroscopy.skills import select_skills, skills_text
@@ -93,8 +93,7 @@ class SkillState(AgentState):
 
 
 def _text(message) -> str:
-    content = getattr(message, "content", "")
-    return content if isinstance(content, str) else str(content)
+    return content_text(getattr(message, "content", ""))
 
 
 def _request(messages) -> str:

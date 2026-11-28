@@ -21,7 +21,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from langchain_core.messages import HumanMessage
 
@@ -29,10 +29,8 @@ from asyncroscopy import settings
 from asyncroscopy.core.names import AGENT_GRAPHS
 
 from .config import AgentConfig
+from .goals import Goal, content_text
 from .skill_middleware import recursion_limit
-
-if TYPE_CHECKING:
-    from .goals import Goal
 
 GRAPHS = AGENT_GRAPHS
 GraphName = Literal["", *GRAPHS]
@@ -62,17 +60,18 @@ async def task_events(graph: str, request: str) -> AsyncIterator[dict]:
                           arguments={"graph": graph}, error=outcome.get("error"))
 
 
-async def run_named_graph(name: str, prompt: str, model: str | None = None) -> str:
-    """Run ``mapping``, ``general`` or ``team`` on one request and return its final text."""
+async def run_named_graph(name: str, prompt: str, config: AgentConfig | None = None) -> str:
+    """Run ``mapping``, ``general`` or ``team`` on one request and return its final text. ``config`` holds the model
+    settings (the agent server passes its swarm's, so both run on one provider); None: ``AgentConfig.from_env()``."""
     async with task_events(name, prompt) as outcome:
-        text, failed = await _run(name, prompt, model)
+        text, failed = await _run(name, prompt, config or AgentConfig.from_env())
         outcome.update(ok=not failed, error="the graph reported a failure" if failed else None)
         return text
 
 
-async def run_goal_text(goal: Goal | dict | str, worker: str = "team", model: str | None = None) -> tuple[str, bool]:
-    """Work toward ``goal`` (a Goal, a dict as in a goal file, or a statement) with ``team`` or ``general``."""
-    from .goals import Goal
+async def run_goal_text(goal: Goal | dict | str, worker: str = "team", config: AgentConfig | None = None) -> tuple[str, bool]:
+    """Work toward ``goal`` (a Goal, a dict as in a goal file, or a statement) with ``team`` or ``general``.
+    ``config`` as for ``run_named_graph``."""
     from .graphs.goal import run_goal
 
     if isinstance(goal, str):
@@ -80,7 +79,7 @@ async def run_goal_text(goal: Goal | dict | str, worker: str = "team", model: st
     elif isinstance(goal, dict):
         goal = Goal.from_dict(goal)
     async with task_events(f"goal-{worker}", goal.statement) as outcome:
-        text, met = await run_goal(goal, worker, AgentConfig.from_env(model=model, caller=f"goal-{worker}"))
+        text, met = await run_goal(goal, worker, (config or AgentConfig.from_env()).for_run(caller=f"goal-{worker}"))
         outcome.update(ok=met, error=None if met else "goal not met")
         return text, met
 
@@ -115,23 +114,23 @@ async def _final_state(graph, inputs: dict, config: dict | None, progress: bool,
     return state
 
 
-async def _run(name: str, prompt: str, model: str | None, progress: bool = False) -> tuple[str, bool]:
-    """(final text, whether the graph reported a failure)."""
+async def _run(name: str, prompt: str, config: AgentConfig, progress: bool = False) -> tuple[str, bool]:
+    """(final text, whether the graph reported a failure). Each graph runs on a copy of ``config`` for its run."""
     if name == "mapping":
         from .graphs.mapping import MappingGraph
 
-        state = await _final_state(MappingGraph(AgentConfig.from_env(model=model)).build(), {"request": prompt}, None, progress, name)
+        state = await _final_state(MappingGraph(config.for_run()).build(), {"request": prompt}, None, progress, name)
         return state.get("report", json.dumps({k: v for k, v in state.items() if k != "context"}, default=str)), bool(state.get("error"))
     if name == "general":
         from .graphs.general import make_graph
 
-        graph = await make_graph({"configurable": {"model": model}})
+        graph = await make_graph({"configurable": {"agent_config": config.for_run(caller=settings.get().caller or "general-agent")}})
         state = await _final_state(graph, {"messages": [HumanMessage(prompt)]}, {"recursion_limit": recursion_limit(GENERAL_TOOL_ROUNDS)}, progress, name)
-        return state["messages"][-1].content, False
+        return content_text(state["messages"][-1].content), False
     if name == "team":
         from .graphs.team import MAX_STEPS, TeamGraph
 
-        graph = TeamGraph(AgentConfig.from_env(model=model, caller="team")).build()
+        graph = TeamGraph(config.for_run(caller="team")).build()
         state = await _final_state(graph, {"request": prompt}, {"recursion_limit": 4 * MAX_STEPS + 6}, progress, name)
         return state.get("answer", ""), False
     raise ValueError(f"unknown graph {name!r}; choose one of {GRAPHS}")
@@ -149,8 +148,6 @@ def main() -> None:
     parser.add_argument("--max-dose", type=float, default=None, help="goal dose budget in e/A^2")
     args = parser.parse_args()
     if args.goal or args.goal_file:
-        from .goals import Goal
-
         if args.graph == "mapping":
             parser.error("goals run the team or general graph; the mapping graph is a fixed workflow")
         goal = Goal.load(args.goal_file) if args.goal_file else Goal.from_text(args.goal)
@@ -161,14 +158,14 @@ def main() -> None:
         if args.max_dose is not None:
             goal.budget.max_dose_e_per_a2 = args.max_dose
         print(f"[goal] {goal.statement} -- reached when: {goal.describe()}", file=sys.stderr, flush=True)
-        text, met = asyncio.run(run_goal_text(goal, args.graph, args.model))
+        text, met = asyncio.run(run_goal_text(goal, args.graph, AgentConfig.from_env(model=args.model)))
         print(text)
         sys.exit(0 if met else 1)
     if not args.prompt:
         parser.error("give a prompt, --goal or --goal-file")
     async def traced() -> tuple[str, bool]:
         async with task_events(args.graph, args.prompt) as outcome:
-            result = await _run(args.graph, args.prompt, args.model, progress=True)
+            result = await _run(args.graph, args.prompt, AgentConfig.from_env(model=args.model), progress=True)
             outcome.update(ok=not result[1], error="the graph reported a failure" if result[1] else None)
             return result
 

@@ -5,6 +5,7 @@ named, beside the ``mapping``, ``general`` and ``team`` graphs of this package.
 """
 
 import asyncio
+import dataclasses
 import fnmatch
 import json
 import operator
@@ -20,14 +21,14 @@ from typing import Annotated, Sequence, TypedDict
 from asyncroscopy.core.names import CALLER_HEADER, DEFAULT_MCP_URL
 
 from langchain.agents import create_agent
-from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 
+from asyncroscopy.agents.config import AgentConfig
+from asyncroscopy.agents.goals import content_text
 from asyncroscopy.agents.mcp_tools import McpServer
 from asyncroscopy import settings
-from asyncroscopy.agents.profile import load_profile
 
 DEFAULT_MAX_STEPS = 10
 ollama_port = 11434
@@ -91,9 +92,10 @@ def _on_model_stream(state: _StreamState, event: dict) -> None:
         ttft = time.time() - state.start_time
         print(f"\n{state.prefix}[DIAGNOSTIC]: Time to first token: {ttft:.2f}s")
         state.first_token_received = True
-    if chunk.content:
-        state.generated += chunk.content
-        print(chunk.content, end="")
+    text = content_text(chunk.content)
+    if text:
+        state.generated += text
+        print(text, end="")
         sys.stdout.flush()
 
 
@@ -102,7 +104,7 @@ def _on_model_end(state: _StreamState, event: dict) -> None:
     output = event["data"]["output"]
     tool_calls = getattr(output, "tool_calls", None) or []
     if not tool_calls:
-        state.final_content = (output.content or "").strip()
+        state.final_content = content_text(output.content or "").strip()
     print()
 
 
@@ -170,33 +172,30 @@ class AgentSwarm:
     def __init__(
         self,
         model: str | None = None,
-        model_provider: str = "ollama",
+        model_provider: str | None = None,
         max_steps: int = DEFAULT_MAX_STEPS,
         startup_agents: list[Agent] | None = None,
-        use_init_chat_model: bool = False,
         num_ctx: int | None = None,
+        base_url: str | None = None,
         verbose: bool = True,
     ) -> None:
         """
         Args:
-            model (str): Model name, interpreted by ``model_provider``. None: the default agent profile's model.
-            model_provider (str): Provider for ``init_chat_model`` when
-                ``use_init_chat_model`` is set; "ollama" otherwise. Defaults to "ollama".
+            model (str): Model name, interpreted by ``model_provider``.
+            model_provider (str): "ollama", or any provider LangChain's ``init_chat_model`` knows ("openai",
+                "anthropic", "google_genai", ...).
             max_steps (int): LangGraph recursion limit for a single query. Defaults to 10.
             startup_agents (list[Agent], optional): Agents to preload at startup.
-            use_init_chat_model (bool): Initialize the model through LangChain's
-                ``init_chat_model`` (OpenAI, Anthropic, ...) instead of ChatOllama.
+            num_ctx (int): Ollama's context length.
+            base_url (str): The model server; None leaves it to the provider's own setting (OLLAMA_HOST, OPENAI_BASE_URL, ...).
             verbose (bool): If True, print model and MCP connection progress. Defaults to True.
 
-        The context length is always set, from the profile, because Ollama's default context cuts long tool lists
-        without warning.
+        ``config`` holds the model settings, each left as None taken as ``AgentConfig.from_env`` takes it (the
+        environment, then the agent profile). Its ``chat_model()`` makes the swarm's model, the same way the named
+        graphs make theirs, and the named graphs run from it, so both use one provider.
         """
-        profile = load_profile(settings.get().agent_profile)
-        self.model = model or profile.model
-        self.model_provider = model_provider
+        self.config = AgentConfig.from_env(model=model, model_provider=model_provider, num_ctx=num_ctx, base_url=base_url)
         self.max_steps = int(max_steps)
-        self.use_init_chat_model = use_init_chat_model
-        self.num_ctx = int(num_ctx or profile.num_ctx)
         self.verbose = verbose
 
         self._agents: list[Agent] = list(startup_agents or [])
@@ -221,8 +220,8 @@ class AgentSwarm:
 
         started = True
         try:
-            if not self.use_init_chat_model or self.model_provider == "ollama":
-                await self.ensure_ollama_running()
+            if self.config.model_provider == "ollama":
+                await self.ensure_ollama_running(self.config.base_url)
             self._model = self._make_model(self.model)
             print("\n[SYSTEM]: Pre-warming model (Cold Start)...")
             sys.stdout.flush()
@@ -242,22 +241,22 @@ class AgentSwarm:
 
         return started
 
+    @property
+    def model(self) -> str:
+        """The model name the swarm runs on."""
+        return self.config.model
+
     def _make_model(self, model: str):
         """The chat model ``model`` under this swarm's provider and context."""
-        if self.use_init_chat_model:
-            self._log(f"Initializing {model} via init_chat_model")
-            return init_chat_model(model=model, model_provider=self.model_provider, temperature=0)
-        from langchain_ollama import ChatOllama
-
-        self._log(f"Initializing {model} via ChatOllama")
-        return ChatOllama(model=model, temperature=0, reasoning=False, num_ctx=self.num_ctx)
+        self._log(f"Initializing {model} ({self.config.model_provider})")
+        return dataclasses.replace(self.config, model=model).chat_model()
 
     def use_model(self, model: str) -> None:
         """Run the next queries on ``model`` (a name under this swarm's provider), such as the one a client has
         chosen. Not pre-warmed: the client is already using it, so it is loaded."""
         if model and (model != self.model or self._model is None):
             self._model = self._make_model(model)
-            self.model = model
+            self.config = dataclasses.replace(self.config, model=model)
             self.startup_error = None
 
     def _log(self, message: str) -> None:
@@ -429,7 +428,7 @@ class AgentSwarm:
     @staticmethod
     def _langchain_message_to_openai(message: BaseMessage) -> dict:
         """Convert a LangChain AIMessage into an OpenAI-style assistant message dict."""
-        result: dict = {"role": "assistant", "content": message.content or ""}
+        result: dict = {"role": "assistant", "content": content_text(message.content or "")}
         tool_calls = getattr(message, "tool_calls", None) or []
         if tool_calls:
             result["tool_calls"] = [
@@ -548,7 +547,7 @@ class AgentSwarm:
 
             sys_prompt = _supervisor_prompt(agent_roster, options)
             response = await self._model.ainvoke([sys_prompt] + state["messages"])
-            next_agent, subtask = self._parse_routing_decision(response.content, valid_options, fallback)
+            next_agent, subtask = self._parse_routing_decision(content_text(response.content), valid_options, fallback)
             print(f"[Supervisor] Decision: {next_agent}")
             _record(transcript, f"Supervisor -> {next_agent}: {subtask}" if next_agent != "FINISH" else "Supervisor -> FINISH")
             if next_agent == "FINISH":

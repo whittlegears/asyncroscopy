@@ -214,7 +214,7 @@ def test_load_agent_config():
 
 
 def test_run_llm_builds_server_command(fake_uv, monkeypatch):
-    monkeypatch.setattr(run_llm, "agent_extras_installed", lambda: False)
+    monkeypatch.setattr(run_llm, "agent_extras_installed", lambda provider: False)
     config = run_llm.Config(
         path=run_llm.PROJECT_DIR / "configs" / "gemma-llm.yaml",
         agent=run_llm.AgentConfig(
@@ -234,23 +234,30 @@ def test_run_llm_builds_server_command(fake_uv, monkeypatch):
     assert command[command.index("-m") + 1] == "asyncroscopy.mcp.agent_mcp_server"
     assert command[command.index("--http-port") + 1] == "8124"
     assert command[command.index("--mcp-urls-json") + 1] == '["http://127.0.0.1:8000/mcp"]'
-    assert "--use-init-chat-model" not in command
+    assert command[command.index("--model-provider") + 1] == "ollama"
+    assert not {"--base-url", "--num-ctx"} & set(command)
 
 
-def test_run_llm_command_passes_init_chat_model_flag():
+def test_run_llm_passes_the_provider_its_server_and_context_and_syncs_the_providers_extra(fake_uv, monkeypatch):
+    """The provider, base_url and num_ctx in the YAML reach the agent server, which makes the swarm's and the named
+    graphs' model from them; a hosted provider's package comes from its own extra."""
+    from asyncroscopy.mcp.agent_mcp_server import parse_args
+
+    monkeypatch.setattr(run_llm, "agent_extras_installed", lambda provider: False)
     config = run_llm.Config(
         path=run_llm.PROJECT_DIR / "configs" / "gemma-llm.yaml",
         agent=run_llm.AgentConfig(
-            name="Agent_MCP",
-            transport="streamable-http",
-            http_host="127.0.0.1",
-            http_port=8124,
-            mcp_urls=[],
-            use_init_chat_model=True,
+            name="Agent_MCP", transport="streamable-http", http_host="127.0.0.1", http_port=8124, mcp_urls=[],
+            model="claude-x", model_provider="anthropic", base_url="http://127.0.0.1:9000", num_ctx=4096,
         ),
     )
 
-    assert "--use-init-chat-model" in run_llm.build_command(config)
+    command = run_llm.build_command(config)
+
+    assert command[:6] == [fake_uv, "run", "--extra", "agent", "--extra", "anthropic"]
+    args = parse_args(command[command.index("-m") + 2:])
+    assert (args.model, args.model_provider, args.base_url, args.num_ctx) == ("claude-x", "anthropic", "http://127.0.0.1:9000", 4096)
+    assert run_llm.agent_extras("openai") == ("agent",) and run_llm.agent_extras("google_genai") == ("agent", "google-genai")
 
 
 def test_run_llm_passes_the_workflow_switches_and_keeps_hardware_on_loopback(tmp_path):
@@ -291,7 +298,7 @@ def test_run_llm_starts_the_workflow_operator_endpoint_on_loopback_only(tmp_path
 
 
 def test_run_llm_skips_sync_when_extras_installed(fake_uv, monkeypatch):
-    monkeypatch.setattr(run_llm, "agent_extras_installed", lambda: True)
+    monkeypatch.setattr(run_llm, "agent_extras_installed", lambda provider: True)
     config = run_llm.load_config(run_llm.PROJECT_DIR / "configs" / "gemma-llm.yaml")
 
     command = run_llm.build_command(config)

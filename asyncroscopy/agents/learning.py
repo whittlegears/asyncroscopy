@@ -39,7 +39,7 @@ import yaml
 
 from asyncroscopy import settings
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
-from asyncroscopy.agents.goals import HEX_ID, MAP_KEY, Call, Goal
+from asyncroscopy.agents.goals import HEX_ID, MAP_KEY, Call, Goal, content_text
 from asyncroscopy.agents.memory import Memory, _slug
 from asyncroscopy.skills.registry import content_words, read_front_matter
 
@@ -171,7 +171,7 @@ async def _naming(model, goal: Goal, sequence: list[str]) -> dict:
 
     try:
         reply = await model.ainvoke([SystemMessage(NAME_PROMPT), HumanMessage(f"Request: {goal.statement}\nTool calls that worked, in order: {' -> '.join(sequence)}")])
-        text = reply.content if isinstance(reply.content, str) else str(reply.content)
+        text = content_text(reply.content)
         data = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
         name = _slug(str(data.get("name") or ""), 40)
         keywords = [str(k)[:40] for k in (data.get("keywords") or []) if isinstance(k, str)][:6]

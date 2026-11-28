@@ -41,7 +41,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from asyncroscopy import settings
 from asyncroscopy.agents.config import AgentConfig
-from asyncroscopy.agents.goals import Call, Facts, Goal, GoalChecker, trace_from_messages
+from asyncroscopy.agents.goals import Call, Facts, Goal, GoalChecker, content_text, trace_from_messages
 from asyncroscopy.agents.graphs import run_keeping_partial
 from asyncroscopy.agents.learning import distill, lesson
 from asyncroscopy.agents.mcp_tools import McpServer
@@ -122,7 +122,7 @@ class GoalGraph:
         state, failed = await run_keeping_partial(graph, {"messages": [HumanMessage(request)]},
                                                   {"recursion_limit": recursion_limit(self.goal.budget.max_tool_calls)}, timeout=remaining_s)
         messages = state.get("messages", [])
-        answer = messages[-1].content if messages and isinstance(messages[-1].content, str) else ""
+        answer = content_text(messages[-1].content) if messages else ""
         return answer, trace_from_messages(messages), state.get("skills_applied", []), failed
 
     async def _facts(self, trace: list) -> Facts:

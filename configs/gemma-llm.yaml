@@ -8,7 +8,6 @@ agent:
   model: "gemma4:31b"
   model_provider: "ollama"
   max_steps: 10
-  use_init_chat_model: false
 
   mcp_urls:
     - "http://127.0.0.1:8000/mcp"
