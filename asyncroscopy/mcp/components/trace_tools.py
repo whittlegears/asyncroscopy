@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import tool
 
+from asyncroscopy.mcp.components.failure_diagnosis import FailureDiagnosis
 from asyncroscopy.mcp.interceptors import Call, Interceptor, describe_error
 from asyncroscopy.trace import stream as trace_stream
 
@@ -91,6 +92,7 @@ class Recorder(Interceptor):
                                      caller=call.caller, run=call.run, **call.trace, **self._via())
         message = describe_error(exc)
         repeats = self.note_failure(name, call.arguments, message)
+        message += call.context.get("diagnosis", "")  # from FailureDiagnosis, when it has advice
         if repeats >= REPEAT_FAILURE_WARN_AT:
             message += f"\nThis call has failed {repeats} times in a row. Do not call it again with the same arguments; report the error to the user."
         return RuntimeError(message)
@@ -111,4 +113,5 @@ def register(server: MCPServer, cfg: ServerConfig) -> TraceTools:
     traces = TraceTools(server, cfg)
     traces.recorder = Recorder(server)
     server.add_interceptor(traces.recorder)
+    server.add_interceptor(FailureDiagnosis(server))
     return traces
