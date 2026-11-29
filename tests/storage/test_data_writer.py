@@ -1,9 +1,11 @@
 import json
 import types
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import h5py
 import numpy as np
+import pytest
 
 import tifffile
 
@@ -110,3 +112,82 @@ def test_save_acquisition_tiff_writes_one_registered_file_per_detector(tmp_path)
         with tifffile.TiffFile(path) as tif:
             described = json.loads(tif.pages[0].description)
             assert {k: described[k] for k in attrs[index]} == attrs[index] and described["kind"] == "stem_image" and len(described["id"]) == 32
+
+
+# Metadata in the order AutoScript gives it: the same tags (X, Y, Diameter, DetectorName) occur in several blocks,
+# and blocks repeat as siblings (Aperture, ScanningDetector).
+AUTOSCRIPT_ORDER_XML = (
+    "<Metadata>"
+    "<Core><Guid>g-1</Guid><UserID>op</UserID></Core>"
+    "<Optics>"
+    "<Apertures><Aperture><Name>C2</Name><Diameter>7e-05</Diameter></Aperture>"
+    "<Aperture><Name>OBJ</Name><Diameter>0</Diameter></Aperture></Apertures>"
+    "<StemFieldOfView><X>1e-07</X><Y>1e-07</Y></StemFieldOfView>"
+    "<BeamShift><X>2e-09</X><Y>-3e-09</Y></BeamShift>"
+    "</Optics>"
+    "<StageSettings><StagePosition><X>-0.000445</X><Y>-0.000179</Y><Z>1e-06</Z></StagePosition></StageSettings>"
+    "<Detectors>"
+    "<ScanningDetector><DetectorName>BF-S</DetectorName><Enabled>false</Enabled></ScanningDetector>"
+    "<ScanningDetector><DetectorName>HAADF</DetectorName><Enabled>true</Enabled></ScanningDetector>"
+    "<ImagingDetector><DetectorName>Flucam</DetectorName></ImagingDetector>"
+    "</Detectors>"
+    "<BinaryResult><PixelSize><X>1.95e-10</X><Y>1.95e-10</Y></PixelSize><Detector>HAADF</Detector></BinaryResult>"
+    "</Metadata>"
+)
+
+
+def _adorned(xml: str):
+    return types.SimpleNamespace(data=np.zeros((4, 4), dtype=np.uint16), metadata=types.SimpleNamespace(metadata_as_xml=xml))
+
+
+def test_vendor_xml_is_kept_by_path_and_as_written(tmp_path):
+    path = tmp_path / "acquisition.h5"
+    save_acquisition_hdf5(path, [{"name": "image/HAADF", "source": _adorned(AUTOSCRIPT_ORDER_XML), "attrs": {"detector": "HAADF"}}])
+
+    with h5py.File(path, "r") as h5:
+        attrs = dict(h5["image/HAADF"].attrs)
+    assert attrs["Metadata.Optics.BeamShift.X"] == "2e-09" and attrs["Metadata.Optics.BeamShift.Y"] == "-3e-09"
+    assert attrs["Metadata.StageSettings.StagePosition.X"] == "-0.000445"
+    assert attrs["Metadata.Optics.StemFieldOfView.X"] == "1e-07"
+    assert attrs["Metadata.BinaryResult.PixelSize.X"] == "1.95e-10"
+    assert attrs["Metadata.Optics.Apertures.Aperture[0].Diameter"] == "7e-05"
+    assert attrs["Metadata.Optics.Apertures.Aperture[1].Name"] == "OBJ"
+    assert attrs["Metadata.Detectors.ScanningDetector[1].DetectorName"] == "HAADF"
+    # One ImagingDetector among its siblings: no index.
+    assert attrs["Metadata.Detectors.ImagingDetector.DetectorName"] == "Flucam"
+    assert attrs["vendor_metadata_xml"] == AUTOSCRIPT_ORDER_XML
+
+    # The old flat keys are as before: the tag, with '_<attr count>' on a repeat, so old readers still find them.
+    expected = {"detector": "HAADF"}
+    leaves = [elem for elem in ET.fromstring(AUTOSCRIPT_ORDER_XML).iter() if elem.text and elem.text.strip()]
+    for elem in leaves:
+        expected[elem.tag if elem.tag not in expected else f"{elem.tag}_{len(expected)}"] = elem.text.strip()
+    assert {key: attrs[key] for key in expected} == expected
+    assert attrs["X"] == "1e-07" and attrs["Detector"] == "HAADF"
+    # Nothing else was added: the flat keys, one path key per leaf, the XML.
+    assert len(attrs) == len(expected) + len(leaves) + 1
+
+
+def test_a_file_with_vendor_xml_registers_and_reads_in_tiled(tmp_path):
+    import asyncio
+
+    pytest.importorskip("tiled.server")
+    from tiled.catalog import in_memory
+    from tiled.client import Context, from_context
+    from tiled.client.register import identity, register
+    from tiled.server.app import build_app
+
+    from asyncroscopy.data.data import ONE_NODE_PER_FILE_WALKER
+
+    served = tmp_path / "data"
+    served.mkdir()
+    path = served / "stem_image_HAADF_1.h5"
+    save_acquisition_hdf5(path, [{"name": "image/HAADF", "source": _adorned(AUTOSCRIPT_ORDER_XML), "attrs": {}}])
+    catalog = in_memory(writable_storage=str(tmp_path / "w"), readable_storage=[str(served)])
+    with Context.from_app(build_app(catalog)) as context:
+        client = from_context(context)
+        asyncio.run(register(client, path, walkers=[ONE_NODE_PER_FILE_WALKER], key_from_filename=identity))
+        node = client[path.name]["image"]["HAADF"]
+        assert node.read().shape == (4, 4)
+        assert node.metadata["Metadata.StageSettings.StagePosition.X"] == "-0.000445"
+        assert node.metadata["vendor_metadata_xml"] == AUTOSCRIPT_ORDER_XML
