@@ -446,3 +446,37 @@ def test_place_beam_uses_the_image_taken_where_the_field_is_now(autoscript):
     EM.move_stage(device, stage)  # back to the first tile, as a survey measures it
     EM.place_beam(device, [0.5, 0.5])
     assert last_beam_position(client) == pytest.approx([0.25, 0.25])  # the centre of the first tile's image
+
+
+def test_the_frame_tolerance_is_half_a_pixel_or_the_configured_stage_noise(autoscript):
+    device, client = autoscript
+    scan = device._detector_proxies["scan"]
+    scan.imsize, scan.scan_region = 4, [0.0, 0.0, 1.0, 1.0]  # 200 nm field, 50 nm pixels
+    stage = [float(v) for v in EM.get_stage(device)]
+    EM.acquire_scanned_image(device, ["haadf"])
+    EM.move_stage(device, [stage[0] + 2e-8, *stage[1:]])  # less than half a pixel (25 nm)
+    EM.place_beam(device, [0.2, 0.3])
+    device.stage_noise_m = 1e-8  # a configured read-back noise of 10 nm
+    with pytest.raises(ValueError, match="the stage changed since it"):
+        EM.place_beam(device, [0.2, 0.3])
+
+
+def test_a_field_that_cannot_be_read_refuses_the_placement(autoscript, monkeypatch):
+    device, client = autoscript
+    device._detector_proxies["scan"].imsize = 4
+    EM.acquire_scanned_image(device, ["haadf"])
+    monkeypatch.setattr(type(device), "_get_stage", lambda self: (_ for _ in ()).throw(RuntimeError("stage server down")))
+    with pytest.raises(ValueError, match="could not be read .*stage server down"):
+        EM.place_beam(device, [0.2, 0.3])
+
+
+def test_the_reply_says_which_image_the_fractions_were_taken_against(autoscript):
+    device, client = autoscript
+    scan = device._detector_proxies["scan"]
+    scan.imsize, scan.scan_region = 4, [0.5, 0.5, 0.5, 0.5]
+    small = EM.acquire_scanned_image(device, ["haadf"])
+    scan.scan_region = [0.0, 0.0, 1.0, 1.0]
+    whole = EM.acquire_scanned_image(device, ["haadf"])  # the newest image of the same field covers all of it
+    reply = EM.place_beam(device, [0.6, 0.6])
+    assert last_beam_position(client) == pytest.approx([0.6, 0.6])
+    assert f"of image {whole}" in reply and f"not against the earlier image {small}" in reply

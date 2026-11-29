@@ -200,13 +200,45 @@ class TestToolCalls:
         found = find("how do I set the dose for this sample", limit=500)
         assert found[0] == "Widget7_set_dose_limit"  # not every word is in it, and it still comes first
         assert "Widget7_read_vacuum" not in found  # "the" is in most tools, so it finds nothing by itself
-        assert find("pressure")[0] == "Widget7_read_vacuum" and find("pressures") == []  # whole words or prefixes, not substrings
-        assert find("vac")[0] == "Widget7_read_vacuum"
+        assert find("pressures")[0] == "Widget7_read_vacuum" and find("vacuu")[0] == "Widget7_read_vacuum"  # endings and prefixes
+        assert find("ress") == [] and find("vac") == []  # not a part inside a word, and not a prefix shorter than MIN_STEM
         assert find("widget7_get_gain")[0] == "Widget7_get_gain"  # the exact name first
         assert find("get_gain")[0] == "Widget7_get_gain"  # and the bare command
         assert server.discovery.find_tools("gain", limit=0)["note"] == "1 more: narrow the query"
         assert find("xyzzy") == [] and find("the teleporter") == []  # something absent finds nothing
         assert len(find("", limit=500)) == len(server.discovery.call_tool_reaches())  # an empty query lists every tool
+
+    def test_find_tools_finds_a_tool_by_its_role_below_one_that_names_the_word(self, server_factory):
+        from fastmcp.tools import Tool
+
+        server = server_factory()
+        server.add_device("LossCam4")  # declares nothing, as an older server: the role comes from action_roles.role_for
+        for prefix, command, doc in (("LossCam4", "acquire_eels", "Read the energy-loss detector once and return its data key."),
+                                     ("Widget7", "acquire_spectrum_pair", "Read two spectra.")):
+            wrapper = server._create_wrapper(lambda arg: "ok", cmd_info(), command, prefix)
+            server.registered[f"{prefix}_{command}"] = Tool.from_function(wrapper, description=doc)
+        assert server.descriptors["LossCam4_acquire_eels"].action_role == "acquire.spectrum"
+        found = [t["name"] for t in server.discovery.find_tools("spectrum")["tools"]]
+        assert found[:2] == ["Widget7_acquire_spectrum_pair", "LossCam4_acquire_eels"]  # the name first, the role second
+
+    def test_find_tools_answers_natural_queries_on_the_twin_command_list(self, server_factory, monkeypatch):
+        import inspect
+
+        from fastmcp.tools import Tool
+
+        server = server_factory()
+        monkeypatch.setattr(server, "_find_tools", lambda: {})
+        server.setup(print_summary=False)  # the native tools
+        for command in declared_hints(DigitalTwin):  # the twin's commands and their docstrings, under a made-up prefix
+            wrapper = server._create_wrapper(lambda arg: "ok", cmd_info(), command, "Scope5")
+            server.registered[f"Scope5_{command}"] = Tool.from_function(wrapper, description=inspect.getdoc(getattr(DigitalTwin, command)) or "")
+        find = lambda query: [t["name"] for t in server.discovery.find_tools(query)["tools"]]
+        assert find("take an image")[0] == "Scope5_acquire_scanned_image"
+        assert "view_data" in find("what elements are in this spectrum")[:3]
+        assert find("zoom in") == ["Scope5_set_fov"]
+        assert find("blanking")[0] == "Scope5_blank_beam"
+        assert {"Scope5_acquire_scanned_image", "Scope5_acquire_camera_image"} <= set(find("imaging"))
+        assert find("teleporter") == [] and find("Scope5_get_stage")[0] == "Scope5_get_stage"
 
     def test_only_a_person_continues_a_paused_job(self, server_factory):
         server = server_factory()
