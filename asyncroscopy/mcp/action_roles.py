@@ -16,20 +16,35 @@ tools apart that the existing roles lump together.
 
 from __future__ import annotations
 
+import re
+
 from asyncroscopy.core.names import ENVELOPE_VERBS
-from asyncroscopy.safety.policy import OFF_OBJECTS, PROBE_WORDS, RETREAT_VERBS, _word_list, is_read_only, is_safe_stop
+from asyncroscopy.safety.policy import OFF_OBJECTS, PROBE_WORDS, RETREAT_VERBS, STOP_VERBS, _word_list, is_read_only, is_safe_stop
 
 # Things whose off switch counts as blanking the beam.
 # A gun, filament, high tension or emission source is left out because it takes hours to come back.
 _BEAM_OFF = OFF_OBJECTS - {"gun", "filament", "hv", "emission", "source"}
 _JOB_ROLES = {"reserve": "job.reserve", "start": "job.start", "job_status": "job.status", "abort": "job.abort",
-              "results": "job.results", "release": "job.release", "get_reservation": "job.status"}
+              "results": "job.results", "release": "job.release", "get_reservation": "job.status",
+              "revise": "job.revise", "renew_lease": "job.hold"}
 _STAGE = frozenset({"stage", "xy", "xyz", "position", "xy_m"})
 _MOVE = frozenset({"move", "goto", "go", "jog", "translate"})
 _IMAGE = frozenset({"image", "images", "topography", "camera", "frame", "micrograph", "brightfield"})
 _SPECTRUM = frozenset({"spectrum", "spectra", "curve", "diffractogram", "pattern", "profile", "eels", "eds", "edx"})
 _FOV = frozenset({"fov", "magnification", "mag", "zoom"})
 _FOCUS = frozenset({"focus", "defocus", "autofocus"})
+_CONNECT = frozenset({"connect", "disconnect", "reconnect", "resync", "refresh", "reload"})
+_SERVER = frozenset({"server", "service", "daemon"})
+_CLEARS = frozenset({"clear", "reset", "release"})
+_CALIBRATE = frozenset({"calibrate", "calibration", "calibrated"})
+_ANALYSE = frozenset({"segment", "analyze", "analyse", "classify"})
+_INIT = frozenset({"initialize", "initialise", "init", "setup", "prepare"})
+_DETECTOR = _SPECTRUM | _IMAGE | {"detector", "spectrometer"}
+_HANDLE = frozenset({"pick", "drop", "aspirate", "dispense", "pipette", "grip", "gripper"})
+# Aberration names in the usual notation: c1, a1, c1a1, b2, s3.
+_ABERRATION = re.compile(r"^(?:[abcs]\d+)+$")
+# Verbs that change a part's state (an aperture, a valve) without moving the sample or the beam.
+_SWITCH = frozenset({"insert", "retract", "enable", "disable", "select", "reset", "configure"})
 
 
 def role_for(dev_class: str, command: str, *, envelope: bool = False, probe: bool = False) -> str:
@@ -39,12 +54,17 @@ def role_for(dev_class: str, command: str, *, envelope: bool = False, probe: boo
     the sample, so a bare retract lifts it (``policy.is_probe_device``).
     """
     name = command.lower()
-    if envelope and (name in ENVELOPE_VERBS or name == "get_reservation"):
+    if envelope and name in _JOB_ROLES:
         return _JOB_ROLES[name]
     words = _word_list(command)
     w = set(words)
     if "unblank" in w:
         return "beam.unblank"
+    # Before the stops: clearing a stop latch is no stop, and stop_all must never call a server's stop.
+    if w & _CLEARS and w & STOP_VERBS:
+        return "stop.clear"
+    if w & _CONNECT or (w & _SERVER and not is_read_only(dev_class, command)):
+        return "connection"
     if is_safe_stop(command, probe=probe):
         if "blank" in w or {"close", "shutter"} <= w or (words and words[-1] == "off" and w & _BEAM_OFF):
             return "beam.blank"
@@ -57,6 +77,8 @@ def role_for(dev_class: str, command: str, *, envelope: bool = False, probe: boo
             return "stage.read"
         if "data" in w and "image" in w:  # such as get_image_data
             return "data.read"
+        if w & (_FOV | _FOCUS | {"stigmator", "stigmation"}) or (w & {"shift", "tilt"} and w & {"image", "beam"}):
+            return "optics.read"
         return "setting.read"
     if words and words[0].startswith("acquire"):
         if w & _SPECTRUM:
@@ -64,10 +86,28 @@ def role_for(dev_class: str, command: str, *, envelope: bool = False, probe: boo
         if w & _IMAGE:
             return "acquire.image"
         return "acquire.other"
-    if "place" in w and "beam" in w:
+    if w & _CALIBRATE:
+        return "calibration"
+    if "register" in w or "reconcile" in w:  # register_stage publishes the stage position onto a child device
+        return "connection" if w & _STAGE else "data.write"
+    if words and words[0] in _ANALYSE:
+        return "data.write"
+    if words and words[0] in _INIT and w & _DETECTOR:
+        return "detector.setup"
+    if "feedback" in w:
+        return "probe.feedback"
+    if words and words[0] in ("measure", "correct") and (w & {"aberration", "aberrations"} or any(_ABERRATION.match(x) for x in w)):
+        return "optics.aberration"
+    if ("shift" in w and w & {"image", "beam"}) or (words and words[0] == "aim"):
+        return "optics.shift"
+    if ("place" in w and "beam" in w) or ("probe" in w and w & (_MOVE | {"place"})):
         return "beam.place"
-    if w & PROBE_WORDS - {"indent"} and not w & {"abort", "stop"}:
+    if "indent" in w:
+        return "acquire.other"
+    if w & PROBE_WORDS and not w & {"abort", "stop"}:
         return "probe.approach"
+    if w & _HANDLE:
+        return "sample.handle"
     if w & _MOVE and (w & _STAGE or len(w) == 1):
         return "stage.move"
     if w & _FOCUS:
@@ -76,4 +116,6 @@ def role_for(dev_class: str, command: str, *, envelope: bool = False, probe: boo
         return "optics.fov"
     if words and words[0] == "set":
         return "stage.move" if "stage" in w else "setting.set"
+    if words and words[0] in _SWITCH:
+        return "setting.set"
     return "other"

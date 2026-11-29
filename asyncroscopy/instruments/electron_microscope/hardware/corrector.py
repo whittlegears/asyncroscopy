@@ -83,12 +83,12 @@ class CORRECTOR(Device):
         tab_type, angle = parts
         return self._acquire_tableau(tab_type, float(angle))
 
-    @command(dtype_out=DevString, risk="high", role="other")
+    @command(dtype_out=DevString, risk="high", role="optics.aberration")
     def measure_c1a1(self) -> str:
         self._refuse_if_stopped("measure_c1a1")
         return self._measure_c1a1()
 
-    @command(dtype_in=str, dtype_out=DevString, risk="high", role="other")
+    @command(dtype_in=str, dtype_out=DevString, risk="high", role="optics.aberration")
     def correct_aberration(self, args: str) -> str:
         self._refuse_if_stopped("correct_aberration")
         parts = args.strip().split()
@@ -98,7 +98,7 @@ class CORRECTOR(Device):
         values = [float(value) for value in parts[1:]]
         return self._correct_aberration(name, values)
 
-    @command(dtype_out=DevString, doc_out='JSON {"C1": [c1], "A1": [a1_x, a1_y]}, in metres.', risk="high", role="other")
+    @command(dtype_out=DevString, doc_out='JSON {"C1": [c1], "A1": [a1_x, a1_y]}, in metres.', risk="high", role="optics.aberration")
     def measure_aberrations(self) -> str:
         """Measure the first-order aberrations (C1 and A1), in metres, in one fixed schema whatever the backend."""
         self._refuse_if_stopped("measure_aberrations")
@@ -109,7 +109,7 @@ class CORRECTOR(Device):
             tango.Except.throw_exception("CorrectorMeasurement", f"the corrector's measurement has no usable C1/A1: {exc}", "measure_aberrations()")
             raise AssertionError("unreachable") from exc
 
-    @command(dtype_in=DevVarDoubleStringArray, doc_in="([values in metres], [aberration name]), e.g. ([2e-9], ['C1']).", risk="high", role="other")
+    @command(dtype_in=DevVarDoubleStringArray, doc_in="([values in metres], [aberration name]), e.g. ([2e-9], ['C1']).", risk="high", role="optics.aberration")
     def correct(self, request: tuple[list[float], list[str]]) -> None:
         """Correct one aberration by the values given: the corrector subtracts them from the aberration."""
         self._refuse_if_stopped("correct")
@@ -125,7 +125,7 @@ class CORRECTOR(Device):
         self._stop_reason = stop_latch.stopped_reason()
         stop_latch.save(getattr(self, "_device_name", None), self._stop_reason)
 
-    @command(risk="high", operator_only=True, role="other")
+    @command(risk="high", operator_only=True, role="stop.clear")
     def clear_stop(self) -> None:
         """Release the hold stop set."""
         self._stop_reason = ""
@@ -135,7 +135,7 @@ class CORRECTOR(Device):
         if getattr(self, "_stop_reason", ""):
             raise stop_latch.StopLatched(f"{what} refused: the corrector was stopped ({self._stop_reason}); call clear_stop when it is safe to go on")
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="connection")
     def reconnect(self) -> None:
         self._connect_backend()
 

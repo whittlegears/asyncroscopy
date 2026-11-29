@@ -301,7 +301,7 @@ class YamlInstrument(Instrument):
             )
 
     # The step protocol a job device uses to drive this instrument
-    @command(dtype_in=str, dtype_out=float, doc_in=":param job_token: Names the job (and is needed for every later step of it).", risk="high", operator_only=True, role="other")
+    @command(dtype_in=str, dtype_out=float, doc_in=":param job_token: Names the job (and is needed for every later step of it).", risk="high", operator_only=True, role="job.hold")
     def hold(self, job_token: str) -> float:
         """Keep every other set_* and acquire* call out for this job, or renew its hold. Returns the lease in seconds; renew within it."""
         lease = float(self.hold_lease_s)
@@ -316,7 +316,7 @@ class YamlInstrument(Instrument):
                 hold.expires = time.monotonic() + lease
         return lease
 
-    @command(dtype_in=str, doc_in=":param job_token: The token the instrument was held with.", risk="low", operator_only=True, role="other")
+    @command(dtype_in=str, doc_in=":param job_token: The token the instrument was held with.", risk="low", operator_only=True, role="job.release")
     def release_hold(self, job_token: str) -> None:
         """Give the instrument back (stopping any step still running); a hold that has already lapsed is gone, so this then does nothing."""
         with self._hold_lock:
@@ -327,7 +327,7 @@ class YamlInstrument(Instrument):
                 tango.Except.throw_exception("InstrumentHeld", f"job {hold.token} holds this instrument, not {job_token}", "release_hold()")
         self._drop_hold(f"job {job_token} released the instrument")
 
-    @command(dtype_in=str, doc_in=':param request: JSON {"job_token": "...", "command": "set_x, a command or an acquisition", "args": value, null or an object of the arguments, "file_attrs": {...}, optional, saved with the data}', risk="high", operator_only=True, role="other")
+    @command(dtype_in=str, doc_in=':param request: JSON {"job_token": "...", "command": "set_x, a command or an acquisition", "args": value, null or an object of the arguments, "file_attrs": {...}, optional, saved with the data}', risk="high", operator_only=True, role="job.step")
     def start_step(self, request: str) -> None:
         """Start one job step on a worker thread and return at once; poll step_status for the outcome."""
         body = json.loads(request)
@@ -343,7 +343,7 @@ class YamlInstrument(Instrument):
             self._step = step
             step.thread.start()
 
-    @command(dtype_out=str, risk="low", operator_only=True, role="other")
+    @command(dtype_out=str, risk="low", operator_only=True, role="job.status")
     def step_status(self) -> str:
         """The latest step as JSON: state (idle, running, done, failed or stopped), command, result and error. Answers at once."""
         step = self._step
@@ -351,7 +351,7 @@ class YamlInstrument(Instrument):
             return json.dumps({"state": "idle", "command": None, "result": "", "error": ""})
         return json.dumps({"state": step.state, "command": step.command, "result": step.result, "error": step.error})
 
-    @command(dtype_in=str, doc_in=":param job_token: The token the instrument was held with.", risk="low", operator_only=True, role="other")
+    @command(dtype_in=str, doc_in=":param job_token: The token the instrument was held with.", risk="low", operator_only=True, role="job.abort")
     def stop_step(self, job_token: str) -> None:
         """End the running step now: its wait is interrupted, it is reported as stopped, and nothing it was going to set is set."""
         with self._hold_lock:

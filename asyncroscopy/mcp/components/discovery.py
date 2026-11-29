@@ -24,13 +24,26 @@ class Discovery:
     def natives(self) -> list:
         return [self.endpoint_info, self.action_space, self.find_tools, self.call_tool]
 
-    def agent_tool_globs(self) -> list[str]:
-        """The globs of the tools a model is given here (the agent profile's selection), by what the discovered devices are, not their names."""
-        from asyncroscopy.mcp.agent_tools import agent_tool_patterns, tool_lists
+    def agent_tool_selection(self, tools: dict[str, dict] | None = None):
+        """The tools a model is given here (the agent profile's selection), by what the discovered devices and their
+        tools are (each tool's role), not their names. ``tools``: endpoint_info's tools, when already built."""
+        from asyncroscopy.mcp.agent_tools import select_agent_tools, tool_lists
 
         devices = self.server.devices.values()
-        return agent_tool_patterns(self.server.tool_names(), bool(self.urls["analysis"]), lists=tool_lists(self.agent_profile),
-                                   stem=any(d.stem for d in devices), maps=any(d.envelope and d.dev_class == "Mapper" for d in devices))
+        return select_agent_tools(self.server.tool_names(), bool(self.urls["analysis"]), lists=tool_lists(self.agent_profile),
+                                  stem=any(d.stem for d in devices), maps=any(d.envelope and d.dev_class == "Mapper" for d in devices),
+                                  tools=self.tool_facts() if tools is None else tools)
+
+    def agent_tool_globs(self) -> list[str]:
+        """The globs of the tools a model is given here (``agent_tool_selection``)."""
+        return self.agent_tool_selection().patterns
+
+    def tool_facts(self, permissions: dict[str, str] | None = None) -> dict[str, dict]:
+        """What each tool is, as endpoint_info reports it: device, command, canonical role, risk, acts, and the permission."""
+        permissions = permissions or {}
+        return {name: {"device": t.device, "command": t.command, "role": t.action_role, "risk": t.risk, "acts": t.acts,
+                       **({"permission": permissions[name]} if name in permissions else {})}
+                for name, t in sorted(self.server.descriptors.items())}
 
     def device_kinds(self) -> dict[str, list[str]]:
         """Each device's kinds, as discovery found them: stem, probe, envelope (runs jobs), map (a Mapper), stage (moves one)."""
@@ -57,6 +70,8 @@ class Discovery:
         simulated = server.stack_simulated()
         agent = server.endpoint_role == "agent"
         permissions, groups = server.permissions.effective() if agent else ({}, {})
+        facts = self.tool_facts(permissions)
+        selection = self.agent_tool_selection(facts)
         return {
             "role": server.endpoint_role,
             "stack_id": server.stack_id,
@@ -70,11 +85,12 @@ class Discovery:
             "risks": {name: t.risk for name, t in sorted(tools.items())},
             **({"permission_groups": groups} if agent else {}),
             # What each tool is, so an agent program never guesses from a tool's name.
-            "tools": {name: {"device": t.device, "command": t.command, "role": t.action_role, "risk": t.risk, "acts": t.acts,
-                             **({"permission": permissions[name]} if name in permissions else {})}
-                      for name, t in sorted(tools.items())},
-            # The general agent's own tool selection, so other harnesses can match it.
-            "agent_tools": self.agent_tool_globs(),
+            "tools": facts,
+            # The general agent's own tool selection, so other harnesses can match it: tool-name globs, the device
+            # tools chosen by role given by exact name.
+            "agent_tools": selection.patterns,
+            # Tools the agent profile's role cap left out of agent_tools (find_tools and call_tool still reach them).
+            "agent_tools_warnings": selection.warnings(),
             # The tools call_tool runs for this caller; a client resolves call_tool calls to these only.
             "call_tool_reaches": self.call_tool_reaches(),
             # Devices whose declarations could not be read: only the operator endpoint offers more than State and Status.

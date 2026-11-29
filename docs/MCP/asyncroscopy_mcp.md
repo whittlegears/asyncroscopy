@@ -98,8 +98,9 @@ tool for each step of a job:
   tool-name globs to give a model (for this endpoint and its analysis server),
   computed by the same rules the general agent uses
   (`asyncroscopy/mcp/agent_tools.py`, with the lists of the agent profile
-  `asyncroscopy/agents/profiles/default.yaml`, or `mcp.agent_profile`): the curated STEM set on a STEM, else
-  every tool but State/Status; never `endpoint_info`, `list_skills` or `skills_for`. Other
+  `asyncroscopy/agents/profiles/default.yaml`, or `mcp.agent_profile`): on a STEM the exact names of the
+  device tools whose role the profile's `tools.roles` lists (up to `tools.max_role_tools`; `agent_tools_warnings`
+  names any the cap left out) and its `tools.stem` globs, else every tool but State/Status; never `endpoint_info`, `list_skills` or `skills_for`. Other
   harnesses (SciAgentGUI) give the model only these.
 - `action_space()`: for agent programs, not given to models: every tool with
   its canonical role (`stage.move`, `acquire.image`, ...), arguments with

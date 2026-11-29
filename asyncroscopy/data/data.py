@@ -188,7 +188,7 @@ class DATA(Device):
                 writer(config[key])
         return self.get_config()
 
-    @command(dtype_out=str, risk="high", operator_only=True, role="other")
+    @command(dtype_out=str, risk="high", operator_only=True, role="connection")
     def start_tiled_server(self, timeout=30) -> str:
         """Start the catalog HTTP server without a filesystem watcher, and supervise it."""
         with self._tiled_lock:
@@ -272,7 +272,7 @@ class DATA(Device):
             self._tiled_server_status = f"not running; exit_code={process.poll()}{self._log_tail()}"
         return self.get_config()
 
-    @command(dtype_out=str, risk="high", operator_only=True, role="other")
+    @command(dtype_out=str, risk="high", operator_only=True, role="connection")
     def stop_tiled_server(self) -> str:
         with self._tiled_lock:
             self._want_tiled = False
@@ -283,7 +283,7 @@ class DATA(Device):
         _join(supervisor)
         return self.get_config()
 
-    @command(dtype_in=str, dtype_out=str, risk="high", role="other")
+    @command(dtype_in=str, dtype_out=str, risk="high", role="data.write")
     def register_path(self, path: str) -> str:
         """Register one acquisition file explicitly; no filesystem watcher is used.
 
@@ -368,7 +368,7 @@ class DATA(Device):
                     f"Tiled skipped {path}: it could not be read as {Path(key).suffix} (or it is not under the served save path)"
                 )
 
-    @command(dtype_in=str, dtype_out=str, risk="high", role="other")
+    @command(dtype_in=str, dtype_out=str, risk="high", role="data.write")
     def copy_and_register_remote_file(self, request_json: str) -> str:
         """Convert a remote AutoScript MRC file to HDF5 and register it.
 
@@ -428,7 +428,7 @@ class DATA(Device):
 
         return self.register_path(str(destination))
 
-    @command(dtype_out=str, risk="high", role="other")
+    @command(dtype_out=str, risk="high", role="data.write")
     def reconcile(self) -> str:
         """Register every acquisition file under the save path that Tiled does not have yet.
 

@@ -135,7 +135,7 @@ class EELSBase(Device):
     # Public Tango commands
     # ------------------------------------------------------------------
 
-    @command(dtype_out=bool, risk="high", role="other")
+    @command(dtype_out=bool, risk="high", role="detector.setup")
     def initialize_eels(self) -> bool:
         """Initialize spectroscopy mode and verify the EELS hardware."""
         return self._initialize_eels()
@@ -157,7 +157,7 @@ class EELSBase(Device):
         self._stop_reason = stop_latch.stopped_reason()
         stop_latch.save(self._latch_name(), self._stop_reason)
 
-    @command(risk="high", operator_only=True, role="other")
+    @command(risk="high", operator_only=True, role="stop.clear")
     def clear_stop(self) -> None:
         """Release the hold stop set."""
         self._stop_reason = ""

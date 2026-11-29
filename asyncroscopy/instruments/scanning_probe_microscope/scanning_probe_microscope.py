@@ -219,14 +219,14 @@ class SPMMicroscope(Instrument):
         proxy.retract()
         return proxy.approached
 
-    @command(dtype_out=tango.DevBoolean, risk="high", role="other")
+    @command(dtype_out=tango.DevBoolean, risk="high", role="probe.feedback")
     def feedback_on(self) -> bool:
         """Engage the Z feedback loop; returns True if feedback loop is active."""
         proxy = self._get_proxy('feedback')
         proxy.feedback_on()
         return proxy.feedback_on_bool
     
-    @command(dtype_out=tango.DevBoolean, risk="high", role="other")
+    @command(dtype_out=tango.DevBoolean, risk="high", role="probe.feedback")
     def feedback_off(self) -> bool:
         """Disengage the Z feedback loop; returns True if feedback loop is still active."""
         proxy = self._get_proxy('feedback')
@@ -254,7 +254,7 @@ class SPMMicroscope(Instrument):
         proxy.move_stage(position)
         return [proxy.stage_x_m, proxy.stage_y_m]
     
-    @command(dtype_in=tango.DevVarDoubleArray, dtype_out=tango.DevVarDoubleArray, risk="high", role="other")
+    @command(dtype_in=tango.DevVarDoubleArray, dtype_out=tango.DevVarDoubleArray, risk="high", role="beam.place")
     def move_probe(self, position: list[float]) -> list[float]:
         """Move the probe to an absolute position; returns the final position [x, y] in meters."""
         proxy = self._get_proxy('scan')

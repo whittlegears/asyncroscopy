@@ -253,7 +253,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         """Set the defocus in meters."""
         self._set_defocus(check_defocus(defocus, self.max_defocus))
 
-    @command(dtype_out=DevDouble, risk="low", role="setting.read")
+    @command(dtype_out=DevDouble, risk="low", role="optics.read")
     @hardware_call()
     def get_defocus(self) -> float:
         """Read the defocus in meters."""
@@ -265,13 +265,13 @@ class ElectronMicroscope(ScanningBeamInstrument):
         """Set the objective stigmator: the two A1 components it adds to the column, in metres."""
         self._set_stigmator(check_stigmator(stigmator, self.max_stigmator))
 
-    @command(dtype_out=DevVarFloatArray, risk="low", role="setting.read")
+    @command(dtype_out=DevVarFloatArray, risk="low", role="optics.read")
     @hardware_call()
     def get_stigmator(self) -> list[float]:
         """Read the objective stigmator [a, b] in metres of A1; the column's own astigmatism is not included."""
         return [float(v) for v in self._get_stigmator()]
 
-    @command(dtype_out=DevVarFloatArray, risk="low", role="setting.read")
+    @command(dtype_out=DevVarFloatArray, risk="low", role="optics.read")
     @hardware_call()
     def get_beam_tilt(self) -> list[float]:
         """Get the current beam tilt as [x, y], in this backend's beam-tilt units (action_space gives them: radians on
@@ -307,7 +307,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         """Insert or retract the fluorescent screen."""
         self._set_screen(position)
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="calibration")
     @hardware_call()
     def calibrate_screen_current(self) -> None:
         """Measure the beam current on the screen, so dose estimates use a measured current."""

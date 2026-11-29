@@ -464,7 +464,7 @@ class SCAN_Jupiter(SPM_SCAN):
         self.info_stream(f"Scanner offset measured: {offset[0]:e}, {offset[1]:e} m")
         return offset
 
-    @command(dtype_out=tango.DevVarDoubleArray, risk="high", role="other")
+    @command(dtype_out=tango.DevVarDoubleArray, risk="high", role="calibration")
     def calibrate_probe_frame(self) -> list[float]:
         """Measure the scan-frame to scanner offset. Parks the tip at the centre.
 

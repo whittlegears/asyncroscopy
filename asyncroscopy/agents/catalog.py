@@ -15,11 +15,12 @@ from dataclasses import dataclass
 _CATEGORIES = {
     "acquire.image": "acquire", "acquire.spectrum": "acquire", "acquire.other": "acquire",
     "stage.move": "move",
-    "probe.approach": "probe", "probe.retract": "probe",
+    "probe.approach": "probe", "probe.retract": "probe", "probe.feedback": "probe",
     "beam.blank": "beam", "beam.unblank": "beam", "beam.place": "beam",
-    "optics.focus": "settings", "optics.fov": "settings", "setting.set": "settings",
-    "job.run": "job", "job.reserve": "job", "job.start": "job", "job.status": "job", "job.abort": "job",
-    "job.results": "job", "job.release": "job",
+    "optics.focus": "settings", "optics.fov": "settings", "optics.shift": "settings", "optics.aberration": "settings",
+    "detector.setup": "settings", "setting.set": "settings",
+    "job.run": "job", "job.reserve": "job", "job.revise": "job", "job.hold": "job", "job.start": "job", "job.step": "job",
+    "job.status": "job", "job.abort": "job", "job.results": "job", "job.release": "job",
 }
 
 

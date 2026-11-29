@@ -471,7 +471,7 @@ class ScanningBeamInstrument(Instrument):
             fields["beam_current_reason"] = current.get("reason") or "this microscope does not measure its beam current"
         return fields
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="connection")
     def Disconnect(self) -> None:
         """Disconnect from microscope hardware gracefully."""
         self.set_state(DevState.OFF)
@@ -532,7 +532,7 @@ class ScanningBeamInstrument(Instrument):
         self._note_blank()
         self._blank_beam()
 
-    @command(risk="high", operator_only=True, role="other")
+    @command(risk="high", operator_only=True, role="stop.clear")
     def clear_stop(self) -> None:
         """Release the hold stop_beam set; the beam stays blanked until unblank_beam."""
         self._stop_reason = ""
@@ -551,32 +551,32 @@ class ScanningBeamInstrument(Instrument):
         """Set the field of view for the next acquisition, in meters."""
         self._set_fov(check_fov(fov, self.min_fov, self.max_fov))
 
-    @command(dtype_out=DevDouble, risk="low", role="setting.read")
+    @command(dtype_out=DevDouble, risk="low", role="optics.read")
     @hardware_call()
     def get_fov(self) -> float:
         """Read the field of view for the next acquisition, in meters."""
         return self._get_fov()
 
-    @command(dtype_in=DevVarFloatArray, doc_in=':param shift: [x, y] image shift in metres.', risk="high", role="setting.set", routine=True)
+    @command(dtype_in=DevVarFloatArray, doc_in=':param shift: [x, y] image shift in metres.', risk="high", role="optics.shift", routine=True)
     @hardware_call()
     def set_image_shift(self, shift: list[float]) -> None:
         """Set the image shift to [x_shift, y_shift] in meters."""
         self._set_image_shift(check_image_shift(shift, self.max_image_shift))
 
-    @command(dtype_out=DevVarFloatArray, risk="low", role="setting.read")
+    @command(dtype_out=DevVarFloatArray, risk="low", role="optics.read")
     @hardware_call()
     def get_image_shift(self) -> list[float]:
         """Get the image shift as [x, y] in m."""
         return self._get_image_shift()
 
-    @command(dtype_out=float, risk="low", role="setting.read")
+    @command(dtype_out=float, risk="low", role="optics.read")
     def get_image_shift_limit(self) -> float:
         """Read the largest image shift this instrument accepts on each axis, in metres; set_image_shift refuses more."""
         return float(self.max_image_shift)
 
     @command(dtype_in=DevVarFloatArray, dtype_out=DevVarFloatArray,
              doc_in=':param position: [x, y] stage position in metres for the centre of the next image.',
-             risk="high", role="other", routine=True)
+             risk="high", role="optics.shift", routine=True)
     @hardware_call()
     def aim_image_shift(self, position: list[float]) -> list[float]:
         """Centre the next image on stage position [x, y] (metres) with the image shift alone; the stage does not move.

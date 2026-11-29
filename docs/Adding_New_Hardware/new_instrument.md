@@ -261,10 +261,10 @@ To run a second stack beside the twin (or two teams on one machine), give it its
 The general agent (`uv run python -m asyncroscopy.agents.run general "..."`, or LangGraph Studio) picks its tools in this order:
 
 1. The globs in `ASYNCROSCOPY_AGENT_TOOLS`, if set.
-2. Otherwise, when the endpoint has a STEM (one device with both `acquire_scanned_image` and `blank_beam`), a short STEM set. An AFM that names its scan `acquire_scanned_image` is not a STEM, and neither is an endpoint whose only map device is a `Mapper`: the Mapper maps any instrument.
+2. Otherwise, when the endpoint has a STEM (one device with both `acquire_scanned_image` and `blank_beam`), every device tool whose canonical role is in the agent profile's `tools.roles` (any device on the endpoint, so a separate spectrometer's acquisition comes with the microscope's), up to `tools.max_role_tools`, plus the profile's `tools.stem` name globs. An AFM that names its scan `acquire_scanned_image` is not a STEM, and neither is an endpoint whose only map device is a `Mapper`: the Mapper maps any instrument.
 3. Otherwise, as here, every tool on the instrument endpoint but its `State` and `Status`. With a `Mapper` on the endpoint (an AFM or YAML twin mapped through the `yaml` profile), the generic job and map tools come too (`run_job`, `wait_for_job`, `assemble_map`, `score_map`, `list_pois`, `view_data`, ...), so the agent keeps the instrument's own `retract_tip`, `approach_tip`, `move_xy` and `abort` and can still stitch and score its maps.
 
-The consequence: on a STEM endpoint your extra device's tools are not given to the model unless you list them in `ASYNCROSCOPY_AGENT_TOOLS` (step 1), and the team graph's operator gets the same curated set. On any other endpoint the model sees every command, so name and document them well, and narrow the list when a small model loses track. It prints the tools it chose at start-up.
+The consequence: on a STEM endpoint your extra device's tools reach the model when their roles are in the profile's list, so declare each command's `role` (see `docs/Operation/action_space.md`); others only through `find_tools` and `call_tool`, or by listing them in `ASYNCROSCOPY_AGENT_TOOLS` (step 1). When the cap cuts tools, `endpoint_info.agent_tools_warnings` names them. On any other endpoint the model sees every command, so name and document them well, and narrow the list when a small model loses track. It prints the tools it chose at start-up.
 
 Small models do better with fewer tools, so list yours. In bash:
 

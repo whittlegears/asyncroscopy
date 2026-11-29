@@ -84,11 +84,12 @@ def test_endpoint_info_agent_tools_are_the_general_agents_tools(endpoint, monkey
     assert "endpoint_info" not in picked and "list_skills" not in picked and "skills_for" not in picked and "load_skill" in picked
 
 
-def test_a_stem_gets_the_curated_set_and_the_analysis_waits_only_without_an_analysis_server(endpoint, monkeypatch, tmp_path):
+def test_a_stem_gets_its_role_selection_and_the_analysis_waits_only_without_an_analysis_server(endpoint, monkeypatch, tmp_path):
     with_analysis, _ = general_agent_tools(endpoint(TWIN, "http://127.0.0.1:8003/mcp"), monkeypatch, tmp_path)
     assert "DigitalTwin_get_parameters" in with_analysis and "assemble_map" in with_analysis
-    assert "DigitalTwin_get_stage" not in with_analysis and "DigitalTwin_get_fov" not in with_analysis and "add_poi" not in with_analysis
-    assert "DigitalTwin_set_beam_current" not in with_analysis and "Mapper_reserve" not in with_analysis
+    assert "DigitalTwin_get_stage" in with_analysis and "DigitalTwin_get_fov" in with_analysis and "add_poi" not in with_analysis
+    assert "DigitalTwin_set_beam_current" not in with_analysis and "DigitalTwin_get_detectors" not in with_analysis
+    assert "Mapper_reserve" not in with_analysis and "Mapper_abort" in with_analysis
     assert "analysis_job_status" not in with_analysis and "calculate_probe_size" not in with_analysis
     without, _ = general_agent_tools(endpoint(TWIN, ""), monkeypatch, tmp_path)
     assert set(without) - set(with_analysis) == {"analysis_job_status", "analysis_job_results"}
@@ -121,14 +122,17 @@ def test_a_mapper_on_another_instrument_keeps_its_own_tools_and_gets_the_map_too
     assert set(without) - set(picked) == {"analysis_job_status", "analysis_job_results"}
 
 
-def test_the_stem_twins_curated_set_is_unchanged(endpoint):
+def test_the_stem_twins_selection_is_its_role_tools_then_the_profiles_globs(endpoint):
     from asyncroscopy.agents.profile import load_profile
 
     server = endpoint(TWIN, "http://127.0.0.1:8003/mcp")
-    assert devices_of_kind(server.discovery.endpoint_info(), "stem") == ["DigitalTwin"]
-    tools = load_profile("default").tools  # the curated lists are the default agent profile's data
-    assert server.discovery.endpoint_info()["agent_tools"] == [*tools.stem, *tools.generic, "load_skill"]
-    assert "*_move_stage" in tools.stem and "run_job" in tools.generic
+    info = server.discovery.endpoint_info()
+    assert devices_of_kind(info, "stem") == ["DigitalTwin"]
+    tools = load_profile("default").tools  # the role list and the globs are the default agent profile's data
+    by_role = [p for p in info["agent_tools"] if p in info["tools"] and info["tools"][p]["device"]]
+    assert by_role and all(info["tools"][p]["role"] in tools.roles for p in by_role)
+    assert info["agent_tools"] == [*by_role, *tools.stem, *tools.generic, "load_skill"]
+    assert "stage.move" in tools.roles and "run_job" in tools.generic and info["agent_tools_warnings"] == []
 
 
 def test_the_team_operator_on_a_mapped_afm_gets_the_afms_own_tools(endpoint, tmp_path, monkeypatch):

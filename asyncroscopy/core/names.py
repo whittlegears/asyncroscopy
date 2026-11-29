@@ -80,31 +80,44 @@ ROLES: dict[str, str] = {
     "stage.read": "read the stage position",
     "beam.blank": "stop the probe beam (electrons, laser, X-rays) reaching the sample",
     "beam.unblank": "let the probe beam reach the sample",
-    "beam.place": "park the beam on one point of the field of view",
+    "beam.place": "park the beam or probe on one point of the field of view",
     "optics.focus": "set the focus or defocus, or run an autofocus",
     "optics.fov": "set the field of view (scan size, magnification)",
+    "optics.shift": "move the image or beam with a deflector (image shift), the stage staying put",
+    "optics.aberration": "measure or correct the lens aberrations",
+    "optics.read": "read the optics state (field of view, focus, image shift, stigmator, beam tilt)",
     "acquire.image": "acquire a 2-D image; returns a data key",
     "acquire.spectrum": "acquire a 1-D spectrum or curve; returns a data key",
-    "acquire.other": "acquire anything else (a value, a 4-D dataset)",
+    "acquire.other": "acquire anything else (a value, a 4-D dataset, an indent)",
+    "detector.setup": "prepare or initialize a detector before it acquires",
     "probe.approach": "bring a probe (tip, indenter) onto the sample",
     "probe.retract": "lift a probe off the sample",
+    "probe.feedback": "switch a probe's feedback loop on or off",
+    "sample.handle": "pick up, move or dispense with a handling robot (tips, liquids, samples)",
     "job.run": "run a whole job in one call (reserve, start, wait)",
     "job.reserve": "check a job plan and hold the device",
+    "job.revise": "replace the plan of a reserved job before it starts",
+    "job.hold": "hold a device for a job, or renew the hold or lease",
     "job.start": "start a reserved job",
+    "job.step": "run one step of a job on the instrument (for the job device)",
     "job.status": "read a job's state, or wait for it",
     "job.abort": "stop a running job, leaving the instrument safe",
     "job.results": "read a finished job's results",
     "job.release": "free a reserved job device",
     "safe_stop": "stop or switch off something (always low risk)",
+    "stop.clear": "release a latched stop so the device runs again",
+    "calibration": "measure a calibration (beam current, scan frame)",
+    "connection": "connect, disconnect or resync hardware, or start or stop a supporting server",
     "setting.read": "read a setting or the instrument's status",
     "setting.set": "change a setting",
     "data.read": "read stored data (by key)",
+    "data.write": "add to stored data (register files, save an analysis result)",
     "other": "anything the rules do not place",
 }
 # Roles whose commands stop something. stop_all calls the ones that take no argument, and they are never held.
 STOP_ROLES = frozenset({"beam.blank", "probe.retract", "safe_stop"})
 # Roles whose commands only observe. A command declared with one of these changes nothing.
-READ_ROLES = frozenset({"stage.read", "setting.read", "data.read", "job.status", "job.results"})
+READ_ROLES = frozenset({"stage.read", "optics.read", "setting.read", "data.read", "job.status", "job.results"})
 
 # Commands every Tango device has. Nobody declares them, so the MCP server knows them by name.
 # State and Status read. Init restarts the device, which loses its state.

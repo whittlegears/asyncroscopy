@@ -256,7 +256,7 @@ def test_one_role_controller_moves_acquires_and_reads_back_on_both_twins(serve, 
     ("retract_tip", "probe.retract"), ("laser_off", "beam.blank"), ("xray_off", "beam.blank"), ("blank_beam", "beam.blank"),
     ("acquire_force_curve", "acquire.spectrum"), ("acquire_topography", "acquire.image"), ("set_scan_size_m", "optics.fov"),
     ("auto_focus", "optics.focus"), ("set_exposure_s", "setting.set"), ("get_status", "setting.read"), ("stop_scan", "safe_stop"),
-    ("laser_on", "other"), ("Disconnect", "other"),
+    ("laser_on", "other"), ("Disconnect", "connection"),
 ])
 def test_rules(command, role):
     assert role_for("AnyScope", command, probe=command.endswith("tip")) == role

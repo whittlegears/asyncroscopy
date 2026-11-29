@@ -155,7 +155,7 @@ class DigitalTwinSTAGE(STAGE):
         self._position = model.reported.tolist()
         return json.dumps({"duration_s": pending_s + duration, "wait": wait, "trajectory": model.trajectory(start_s + duration).to_dict()})
 
-    @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"session", "seed", "clock_s", "window_s"}.', risk="high", operator_only=True, role="other")
+    @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"session", "seed", "clock_s", "window_s"}.', risk="high", operator_only=True, role="connection")
     def frame_trajectory(self, request: str) -> str:
         """Take up any position written directly, at the microscope's simulated time. Returns JSON {"moved_s", "trajectory"}:
         the seconds that move took (the microscope advances its clock by them) and the stage's positions and drift for the next ``window_s`` seconds."""

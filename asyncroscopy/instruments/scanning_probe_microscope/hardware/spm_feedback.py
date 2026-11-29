@@ -93,17 +93,17 @@ class SPM_FEEDBACK(tango.server.Device, metaclass=CombinedMeta):
     # Commands
     # ------------------------------------------------------------------
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="probe.feedback")
     def feedback_on(self) -> None:
         """Engage the Z feedback loop."""
         self._hw_feedback_on()
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="probe.feedback")
     def feedback_off(self) -> None:
         """Disengage the Z feedback loop."""
         self._hw_feedback_off()
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="connection")
     def refresh_params(self) -> None:
         """Re-read all feedback parameters from hardware, e.g. after changes in the vendor GUI."""
         self._refresh_params()

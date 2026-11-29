@@ -53,7 +53,7 @@ class NanoIndenter(Instrument):
         self._retract()
         self._move_xy(x, y)
 
-    @command(dtype_in=float, dtype_out=str, doc_in=":param load_n: Peak load in newtons.", risk="high", role="other")
+    @command(dtype_in=float, dtype_out=str, doc_in=":param load_n: Peak load in newtons.", risk="high", role="acquire.other")
     def indent(self, load_n: float) -> str:
         """Make one indent at the current position. Returns JSON with hardness (GPa) and contact depth (m)."""
         if not 0 < float(load_n) <= float(self.max_load_n):

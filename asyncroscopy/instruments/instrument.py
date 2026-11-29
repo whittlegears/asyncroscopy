@@ -109,7 +109,7 @@ class Instrument(tango.server.Device, metaclass=CombinedMeta):
     # Commands
     # ------------------------------------------------------------------
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="connection")
     def Connect(self) -> None:
         """
         Explicitly (re)connect to microscope hardware. Useful after a fault.
@@ -120,7 +120,7 @@ class Instrument(tango.server.Device, metaclass=CombinedMeta):
         if error:
             tango.Except.throw_exception("ConnectFailed", f"Connect failed: {error}", "Connect()")
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="connection")
     def Disconnect(self) -> None:
         """Disconnect from microscope hardware gracefully."""
         self.set_state(tango.server.DevState.OFF)

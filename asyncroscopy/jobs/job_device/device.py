@@ -389,7 +389,7 @@ class JobDevice(SuspenderChecks, LimitChecks, JobFiles, JobWorker, DryRunCalls, 
         limits = self._check_limits({"plan": plan, "resolved_plan": resolved, **shape})
         return plan, dry_run, resolved, shape, limits
 
-    @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"reservation_id": "...", "plan": {...}}: the whole new plan.', doc_out="Replaces the plan of a reservation that has not started, checked as at reserve; returns the new resolved plan and estimate.", risk="high", operator_only=True, role="other")
+    @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"reservation_id": "...", "plan": {...}}: the whole new plan.', doc_out="Replaces the plan of a reservation that has not started, checked as at reserve; returns the new resolved plan and estimate.", risk="high", operator_only=True, role="job.revise")
     def revise(self, request: str) -> str:
         """Edit a plan before it starts (operator only): the new plan is checked like a reserve and gets a new plan_id."""
         return self._guard(self._revise, request)
@@ -589,7 +589,7 @@ class JobDevice(SuspenderChecks, LimitChecks, JobFiles, JobWorker, DryRunCalls, 
             thread.join(timeout=2.0)
         return self._status(json.dumps({"job_id": job_id or job["reservation_id"]}))
 
-    @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"job_id": "..."}.', doc_out="The job's status; its lease runs lease_s from now.", risk="low", role="other")
+    @command(dtype_in=str, dtype_out=str, doc_in=':param request: JSON {"job_id": "..."}.', doc_out="The job's status; its lease runs lease_s from now.", risk="low", role="job.hold")
     def renew_lease(self, request: str) -> str:
         """Keep a running job's lease (lease_s) from lapsing without reading anything else. job_status renews it too."""
         return self._guard(self._status, request)

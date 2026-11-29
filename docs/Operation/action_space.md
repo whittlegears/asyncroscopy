@@ -65,22 +65,30 @@ The vocabulary is short on purpose. Add a role only when a controller must tell 
 | :-- | :-- |
 | `stage.move`, `stage.read` | moves the sample stage (all axes, or one), or reads its position |
 | `beam.blank`, `beam.unblank` | stops, or lets through, the probe beam: electrons, a laser, X-rays |
-| `beam.place` | parks the beam on one point of the field of view |
+| `beam.place` | parks the beam or probe on one point of the field of view |
 | `optics.focus`, `optics.fov` | sets the focus or defocus (or runs an autofocus), or the field of view |
-| `acquire.image`, `acquire.spectrum`, `acquire.other` | acquires a 2-D image, a 1-D spectrum or curve, or anything else; returns a data key |
-| `probe.approach`, `probe.retract` | brings a probe (tip, indenter) onto the sample, or lifts it off |
-| `job.run`, `job.reserve`, `job.start`, `job.status`, `job.abort`, `job.results`, `job.release` | runs a whole job (`run_job`), or is one verb of the job envelope |
-| `safe_stop` | stops or switches off something; always low risk |
+| `optics.shift`, `optics.read` | moves the image or beam with a deflector (image shift), or reads the optics state (field of view, focus, image shift, stigmator, beam tilt) |
+| `optics.aberration` | measures or corrects the lens aberrations |
+| `acquire.image`, `acquire.spectrum`, `acquire.other` | acquires a 2-D image, a 1-D spectrum or curve, or anything else (an indent too); returns a data key |
+| `detector.setup` | prepares or initializes a detector before it acquires |
+| `probe.approach`, `probe.retract`, `probe.feedback` | brings a probe (tip, indenter) onto the sample, lifts it off, or switches its feedback loop |
+| `sample.handle` | picks up, moves or dispenses with a handling robot |
+| `job.run`, `job.reserve`, `job.revise`, `job.hold`, `job.start`, `job.step`, `job.status`, `job.abort`, `job.results`, `job.release` | runs a whole job (`run_job`), or is one verb of the job envelope (`job.step`: one step a job device runs on an instrument) |
+| `safe_stop`, `stop.clear` | stops or switches off something (always low risk), or releases a latched stop |
+| `calibration` | measures a calibration (beam current, scan frame) |
+| `connection` | connects, disconnects or resyncs hardware, or starts or stops a supporting server |
 | `setting.read`, `setting.set` | reads a setting or the status, or changes a setting |
-| `data.read` | reads stored data by key (`view_data`, `list_data`) |
+| `data.read`, `data.write` | reads stored data by key (`view_data`, `list_data`), or adds to it (registers files, saves an analysis result) |
 | `other` | does anything else |
+
+An agent profile selects a model's device tools by these roles (`tools.roles`; see `asyncroscopy/agents/profiles/default.yaml`), so a command whose role is `other` reaches a model only through `find_tools` and `call_tool`. Declare a role on every command.
 
 The vocabulary is in `asyncroscopy/core/names.py` and the rules in `asyncroscopy/mcp/action_roles.py`.
 
 ## How a tool gets its role
 
 1. **An annotation.** A device that has an `action_hints` attribute names its commands' roles there, as JSON: `{"<command>": {"role": "...", "risk": "...", "args": [...], "returns": {...}, "primary": true}}`. A Python device declares them with `command(role=...)` on its base class (every device of the twin stack does, for every command); a YAML instrument builds the attribute from its file. An unknown role in an annotation is reported in `warnings`, and the rules decide instead.
-2. **The rules** (for a third-party device that declares nothing) in `action_roles.role_for`, which reuse the safety policy's word lists (`asyncroscopy/safety/policy.py`). On a job device, the envelope verbs map to `job.*`. A plainly named stop becomes `beam.blank` (`blank_beam`, `laser_off`, `xray_off`), `probe.retract` (`retract_tip`) or `safe_stop`. A read (`get_*`, `list_*`) becomes `stage.read` or `setting.read`. An `acquire*` command becomes an image or a spectrum by its words. `move`/`goto` with a stage word becomes `stage.move`, `approach`/`engage` becomes `probe.approach`, a focus word becomes `optics.focus`, and `fov` or `scan_size` becomes `optics.fov`. Any other `set_*` command becomes `setting.set`.
+2. **The rules** (for a third-party device that declares nothing) in `action_roles.role_for`, which reuse the safety policy's word lists (`asyncroscopy/safety/policy.py`). On a job device, the envelope verbs map to `job.*`. A plainly named stop becomes `beam.blank` (`blank_beam`, `laser_off`, `xray_off`), `probe.retract` (`retract_tip`) or `safe_stop`. A read (`get_*`, `list_*`) becomes `stage.read`, `optics.read` (a field-of-view, focus, stigmator, image- or beam-shift or beam-tilt word) or `setting.read`. An `acquire*` command becomes an image or a spectrum by its words. Before the stops, `clear_stop` becomes `stop.clear`, and `connect`, `disconnect`, `reconnect`, `refresh` or a server word becomes `connection` (so the emergency stop never stops a server). Then `calibrate` becomes `calibration`; `register` becomes `connection` with a stage word, else `data.write`, as does `segment`/`analyze`; `initialize`/`setup` with a detector word becomes `detector.setup`; `feedback` becomes `probe.feedback`; `measure`/`correct` with an aberration (`aberrations`, `c1a1`) becomes `optics.aberration`; `aim` or an image or beam `shift` becomes `optics.shift`; placing the beam, or moving or placing a probe, becomes `beam.place`; `indent` becomes `acquire.other`; `pick`/`aspirate`/`dispense` becomes `sample.handle`. `move`/`goto` with a stage word becomes `stage.move`, `approach`/`engage` becomes `probe.approach`, a focus word becomes `optics.focus`, and `fov` or `scan_size` becomes `optics.fov`. Any other `set_*` command, and `configure`, `insert`, `retract`, `enable`, `disable`, `select` or `reset`, becomes `setting.set`. On a job device, `revise` becomes `job.revise` and `renew_lease` `job.hold`.
 3. **Otherwise** the role is `other`.
 
 ### Annotating your commands

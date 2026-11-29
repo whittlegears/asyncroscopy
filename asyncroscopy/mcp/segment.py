@@ -339,7 +339,7 @@ class SEGMENTATION(Device):
         """Return the statistics of segmented areas as JSON."""
         return json.dumps(self._area_stats)
 
-    @command(dtype_in=str, dtype_out=str, risk="high", role="other")
+    @command(dtype_in=str, dtype_out=str, risk="high", role="data.write")
     def segment(self, data_key: str) -> str:
         """Segment a DATA/Tiled image key and return a label-image DATA key."""
         try:

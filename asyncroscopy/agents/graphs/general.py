@@ -22,7 +22,7 @@ from asyncroscopy.agents.graphs import map_rule
 from asyncroscopy.agents.memory import Memory
 from asyncroscopy.agents.middleware import build_middleware
 # One rule set decides which tools the model sees. The endpoint's endpoint_info.agent_tools uses it too.
-from asyncroscopy.mcp.agent_tools import agent_tool_patterns, for_model
+from asyncroscopy.mcp.agent_tools import for_model, select_agent_tools
 
 try:  # import the model client here because an import inside the async factory blocks the event loop
     import langchain_ollama  # noqa: F401
@@ -54,7 +54,7 @@ async def make_graph(config: dict | None = None) -> CompiledStateGraph:
     """Graph factory for LangGraph Studio and the agent server (tools are discovered when the graph is built).
 
     Tools: ``configurable["tools"]``, else ASYNCROSCOPY_AGENT_TOOLS (comma-separated globs), else the
-    STEM set when the endpoint has a STEM (a scanned-image or Mapper tool), otherwise every tool on
+    profile's role selection when the endpoint has a STEM (``asyncroscopy.mcp.agent_tools.select_agent_tools``), otherwise every tool on
     the endpoint. ASYNCROSCOPY_AGENT_PROMPT replaces the system prompt; in it the literal text
     {readers} becomes the tools that look at data (view_data, get_region) and {extra} the STEM rules
     on a STEM endpoint (other braces, such as JSON examples, are left alone). The matching skills
@@ -78,7 +78,11 @@ async def make_graph(config: dict | None = None) -> CompiledStateGraph:
     stem = bool(devices_of_kind(info, "stem"))
     # load_skill stays in, so the middleware can show it while a matched skill does not fit.
     lists = agent_config.tool_lists()
-    patterns = agent_tool_patterns(own, bool((info.get("urls") or {}).get("analysis")), chosen, lists, stem=stem, maps=bool(devices_of_kind(info, "map")))
+    selection = select_agent_tools(own, bool((info.get("urls") or {}).get("analysis")), chosen, lists, stem=stem,
+                                   maps=bool(devices_of_kind(info, "map")), tools=info.get("tools") or {})
+    patterns = selection.patterns
+    for warning in selection.warnings():
+        print(f"[agents] {warning}")
     tools = [t for t in every if for_model(t.name, patterns, lists)]
     if not chosen and not stem:
         print(f"[agents] no STEM on {agent_config.mcp_url}; giving the agent every tool. "

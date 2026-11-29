@@ -11,12 +11,14 @@ It reads the profile file as data and imports nothing from ``asyncroscopy.agents
 from __future__ import annotations
 
 import fnmatch
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 
 import yaml
+
+from asyncroscopy.core.names import TANGO_ADMIN, TANGO_READS, check_role
 
 # The packaged agent profiles.
 PROFILES = Path(__file__).resolve().parents[1] / "agents" / "profiles"
@@ -27,14 +29,33 @@ DEFAULT_PROFILE = PROFILES / f"{DEFAULT_PROFILE_NAME}.yaml"
 
 @dataclass(frozen=True)
 class ToolLists:
-    """A profile's tool selection: globs for a STEM, the generic job and map tools, the analysis server's
-    waits (only when the endpoint cannot wait on analysis jobs itself), and tools never given to a model."""
+    """A profile's tool selection: on a STEM, the device tools whose canonical role is in ``roles`` (most needed
+    first) and the tools matching the ``stem`` name globs (for what a role cannot say); the generic job and map
+    tools; the analysis server's waits (only when the endpoint cannot wait on analysis jobs itself); and tools
+    never given to a model. ``max_role_tools``: the most device tools ``roles`` may add (None: no limit)."""
 
     stem: tuple[str, ...] = ()
+    roles: tuple[str, ...] = ()
+    max_role_tools: int | None = None
     generic: tuple[str, ...] = ()
     analysis_waits: tuple[str, ...] = ()
     not_for_models: tuple[str, ...] = field(default=("list_skills", "skills_for", "notes_for", "skill_text", "save_skill", "delete_skill", "switch_skill", "endpoint_info", "action_space",
                                                   "take_turn", "give_turn", "turn_status"))
+
+
+@dataclass(frozen=True)
+class Selection:
+    """The tool-name globs a model is given, and the device tools the profile's role cap left out."""
+
+    patterns: list[str]
+    left_out: tuple[str, ...] = ()
+    cap: int | None = None
+
+    def warnings(self) -> list[str]:
+        if not self.left_out:
+            return []
+        return [f"the agent profile's max_role_tools ({self.cap}) left out {len(self.left_out)} tools whose role it lists: "
+                f"{', '.join(self.left_out)}. A model still reaches them through find_tools and call_tool."]
 
 
 def profile_data(path: str | Path) -> dict:
@@ -75,13 +96,18 @@ def tool_lists(path: str | Path | None = None) -> ToolLists:
 @cache
 def _tool_lists(path: str) -> ToolLists:
     raw = profile_data(path)
-    tools = raw.get("tools") or {}
-    if not isinstance(tools, dict) or not all(isinstance(v, list) for v in tools.values()):
-        raise ValueError(f"{path}: tools must map stem, generic, analysis_waits and not_for_models to lists of globs")
-    unknown = set(tools) - {"stem", "generic", "analysis_waits", "not_for_models"}
+    tools = dict(raw.get("tools") or {})
+    cap = tools.pop("max_role_tools", None)
+    if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 0):
+        raise ValueError(f"{path}: tools.max_role_tools must be a whole number of tools, got {cap!r}")
+    if not all(isinstance(v, list) for v in tools.values()):
+        raise ValueError(f"{path}: tools must map stem, roles, generic, analysis_waits and not_for_models to lists")
+    unknown = set(tools) - {"stem", "roles", "generic", "analysis_waits", "not_for_models"}
     if unknown:
         raise ValueError(f"{path}: unknown tools lists {sorted(unknown)}")
-    return ToolLists(**{k: tuple(str(p) for p in v) for k, v in tools.items()})
+    for role in tools.get("roles", []):
+        check_role(str(role), f"{path}: tools.roles")
+    return ToolLists(**{k: tuple(str(p) for p in v) for k, v in tools.items()}, max_role_tools=cap)
 
 
 def _matches(name: str, pattern: str) -> bool:
@@ -89,32 +115,59 @@ def _matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name.lower(), pattern.lower())
 
 
-def agent_tool_patterns(names: Iterable[str], has_analysis_url: bool, chosen: list[str] | None = None, lists: ToolLists | None = None,
-                        *, stem: bool = False, maps: bool = False) -> list[str]:
+def by_role(names: Iterable[str], tools: Mapping[str, Mapping], lists: ToolLists) -> tuple[list[str], tuple[str, ...]]:
+    """The device tools among ``names`` whose role is in the profile's ``roles``, in that list's order (then by
+    name), cut to ``max_role_tools``; and the ones the cut left out.
+
+    ``tools``: what endpoint_info says each tool is ({name: {"device", "command", "role"}}): the role the device
+    declares, else the one ``action_roles.role_for`` gives. Native tools (no device) and Tango's own State,
+    Status and Init are never selected by role; the profile names native tools in ``generic``.
+    """
+    rank = {role: i for i, role in enumerate(lists.roles)}
+    found = sorted((rank[t["role"]], name) for name in set(names) for t in [tools.get(name) or {}]
+                   if t.get("device") and t.get("command") not in TANGO_READS | TANGO_ADMIN and t.get("role") in rank)
+    picked = [name for _, name in found]
+    cap = lists.max_role_tools
+    return (picked, ()) if cap is None else (picked[:cap], tuple(sorted(picked[cap:])))
+
+
+def select_agent_tools(names: Iterable[str], has_analysis_url: bool, chosen: list[str] | None = None, lists: ToolLists | None = None,
+                       *, stem: bool = False, maps: bool = False, tools: Mapping[str, Mapping] | None = None) -> Selection:
     """Tool-name globs a model is given, for an instrument endpoint offering ``names``.
 
     ``names``: the instrument endpoint's own tools (not the analysis server's). ``stem``: the endpoint has
     an electron microscope, ``maps``: a Mapper (the stem and map kinds of endpoint_info's device_kinds, as discovery
-    found them). ``chosen``: globs a caller picked (ASYNCROSCOPY_AGENT_TOOLS); otherwise the profile's STEM
-    set on a STEM (a Mapper alone does not make one: it maps an AFM or a YAML twin too, and the STEM set
-    would hide that instrument's own tools; with the analysis server's waits when the endpoint has no
-    analysis server to wait through), else every tool of the endpoint but its State/Status attributes,
-    plus the generic job and map tools when it has a Mapper. ``lists``: the profile's tool lists (the
-    default profile's when None). load_skill is always included, the profile's not_for_models never.
+    found them). ``tools``: endpoint_info's ``tools`` (each tool's device, command and role). ``chosen``: globs a
+    caller picked (ASYNCROSCOPY_AGENT_TOOLS); otherwise on a STEM the exact names of the device tools whose role
+    the profile lists (``by_role``: a separate spectrometer's acquisition comes with the microscope's, whatever
+    it is called) and the profile's ``stem`` name globs (a Mapper alone does not make a STEM: it maps an AFM or a
+    YAML twin too, and the STEM selection would hide that instrument's own tools; with the analysis server's
+    waits when the endpoint has no analysis server to wait through), else every tool of the endpoint but its
+    State/Status attributes, plus the generic job and map tools when it has a Mapper. ``lists``: the profile's
+    tool lists (the default profile's when None). load_skill is always included, the profile's not_for_models never.
     """
     lists = lists or tool_lists()
     names = set(names)
     waits = [] if has_analysis_url else list(lists.analysis_waits)
+    left_out: tuple[str, ...] = ()
     if chosen:
         patterns = list(chosen)
     elif stem:
-        patterns = list(lists.stem) + list(lists.generic) + waits
+        picked, left_out = by_role(names, tools or {}, lists)
+        patterns = list(dict.fromkeys(picked + list(lists.stem) + list(lists.generic) + waits))
     else:
         patterns = sorted(n for n in names if not n.endswith(("_State", "_Status")))
         if maps:
             patterns += [p for p in list(lists.generic) + waits if p not in patterns]
     patterns = [p for p in patterns if p not in lists.not_for_models]
-    return patterns if "load_skill" in patterns else patterns + ["load_skill"]
+    patterns = patterns if "load_skill" in patterns else patterns + ["load_skill"]
+    return Selection(patterns, left_out, lists.max_role_tools)
+
+
+def agent_tool_patterns(names: Iterable[str], has_analysis_url: bool, chosen: list[str] | None = None, lists: ToolLists | None = None,
+                        *, stem: bool = False, maps: bool = False, tools: Mapping[str, Mapping] | None = None) -> list[str]:
+    """The globs of ``select_agent_tools``."""
+    return select_agent_tools(names, has_analysis_url, chosen, lists, stem=stem, maps=maps, tools=tools).patterns
 
 
 def for_model(name: str, patterns: Iterable[str], lists: ToolLists | None = None) -> bool:

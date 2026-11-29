@@ -308,12 +308,12 @@ class SPM_SCAN(tango.server.Device, metaclass=CombinedMeta):
         self._hw_stop_scan()
         self._set_state_and_status(tango.DevState.ON, "Idle.")
 
-    @command(risk="high", role="other")
+    @command(risk="high", role="connection")
     def refresh_params(self) -> None:
         """Re-read all scan parameters from hardware."""
         self._refresh_params()
 
-    @command(dtype_in=tango.DevVarDoubleArray, risk="high", role="other")
+    @command(dtype_in=tango.DevVarDoubleArray, risk="high", role="beam.place")
     def move_probe(self, position: list[float]) -> None:
         """Move the probe to an absolute position [x, y] in meters."""
         if len(position) != 2:
