@@ -309,6 +309,23 @@ def test_the_map_can_move_the_stage_instead_and_a_square_beyond_the_beams_reach_
     assert bad["state"] == "failed" and "move_by must be one of" in bad["error"]
 
 
+def test_a_map_by_stage_runs_on_an_instrument_that_reports_no_image_shift_limit(tmp_path):
+    """The microscope's old servers (upstream 06937bd) have no get_image_shift_limit. map_grid calls it only for
+    move_by image_shift, so lint does not require it; a stage map runs, an image-shift map fails in words first."""
+    instrument, analysis, state = twin()
+    del instrument.tools["Twin_get_image_shift_limit"]
+    lint = get_workflow("map_grid").lint(list(instrument.tools), list(analysis.tools))
+    assert lint["problems"] == [] and "*_get_image_shift_limit" in lint["tools"]  # an approver still sees it
+    record = run(run_workflow("map_grid", {**INPUTS, "move_by": "stage"}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "a"))
+    assert record["state"] == "done", record
+
+    instrument, analysis, state = twin()
+    del instrument.tools["Twin_get_image_shift_limit"]
+    shifted = run(run_workflow("map_grid", INPUTS, instrument=instrument, analysis=analysis, state_dir=tmp_path / "b"))
+    assert shifted["state"] == "failed" and "get_image_shift_limit" in shifted["error"], shifted
+    assert state["taken"] == 0 and not {"Twin_set_image_shift", "Twin_move_stage"} & set(instrument.names())
+
+
 def test_the_stitch_is_given_the_stage_error_when_the_caller_states_it(tmp_path):
     instrument, analysis, _ = twin()
     record = run(run_workflow("map_grid", {**INPUTS, "stage_sigma_m": 2e-7}, instrument=instrument, analysis=analysis, state_dir=tmp_path))

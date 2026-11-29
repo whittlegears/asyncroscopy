@@ -89,7 +89,8 @@ register_block(Block(
     },
     outputs={"tiles": "list", "count": "integer", "rows": "integer", "cols": "integer", "stage_rest": "list", "start_xy_m": "list",
              "start_shift_m": "list", "start_fov_m": "number"},
-    tools=("*_get_stage", "*_get_image_shift", "*_get_image_shift_limit", "*_get_fov"),
+    tools=("*_get_stage", "*_get_image_shift", "*_get_fov"),
+    conditional_tools=("*_get_image_shift_limit",),  # only for move_by image_shift
 ))
 
 

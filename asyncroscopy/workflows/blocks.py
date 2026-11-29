@@ -75,6 +75,8 @@ class Block:
     ``inputs`` maps a name to {"type", "default", "doc"}. An input with no default is required.
     ``outputs`` maps a name to its type.
     ``tools`` are glob patterns of the instrument tools it may call.
+    ``conditional_tools`` are instrument tools it calls only for some inputs. Lint does not require an endpoint to offer
+    them; a run that needs one the endpoint lacks fails in words at that call, before it acts.
     ``analysis_tools`` are the analysis server tools it may call.
     ``always`` are instrument tools the runner calls when the run ends for any reason, such as blanking the beam.
     ``acts`` is True when the block changes the instrument.
@@ -90,6 +92,7 @@ class Block:
     inputs: dict[str, dict] = field(default_factory=dict)
     outputs: dict[str, str] = field(default_factory=dict)
     tools: tuple[str, ...] = ()
+    conditional_tools: tuple[str, ...] = ()
     analysis_tools: tuple[str, ...] = ()
     always: tuple[str, ...] = ()
     acts: bool = False
@@ -97,7 +100,7 @@ class Block:
 
     def describe(self) -> dict:
         return {"name": self.name, "summary": self.summary, "acts": self.acts, "inputs": self.inputs, "outputs": self.outputs,
-                "tools": list(self.tools) + list(self.analysis_tools)}
+                "tools": list(self.tools) + list(self.conditional_tools) + list(self.analysis_tools)}
 
 
 _BLOCKS: dict[str, Block] = {}

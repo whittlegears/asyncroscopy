@@ -245,10 +245,11 @@ def _lint_shape(links: _Links, problems: list[str]) -> None:
 
 def _lint_tools(used: dict[str, Block], named: dict[str, set[str]], tool_names: list[str] | None,
                 analysis_tool_names: list[str] | None, problems: list[str]) -> tuple[list[str], list[str]]:
-    """Check that the servers offer every tool the workflow calls, and return those tools."""
-    tools = sorted({t for b in used.values() for t in (*b.tools, *b.always)} | named["instrument"])
+    """Check that the servers offer every tool the workflow always calls, and return every tool it can call."""
+    required = {t for b in used.values() for t in (*b.tools, *b.always)} | named["instrument"]
+    tools = sorted(required | {t for b in used.values() for t in b.conditional_tools})
     analysis = sorted({t for b in used.values() for t in b.analysis_tools} | named["analysis"])
-    for offered, wanted, where in ((tool_names, tools, "the instrument endpoint"), (analysis_tool_names, analysis, "the analysis server")):
+    for offered, wanted, where in ((tool_names, sorted(required), "the instrument endpoint"), (analysis_tool_names, analysis, "the analysis server")):
         if offered is not None:
             for pattern in wanted:
                 if not any(fnmatch.fnmatchcase(n, pattern) for n in offered):
