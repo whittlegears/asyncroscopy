@@ -75,6 +75,15 @@ def test_a_variable_is_read_when_settings_are_asked_for(monkeypatch):
 def test_a_number_that_is_not_one_names_its_variable():
     with pytest.raises(ValueError, match="ASYNCROSCOPY_LOG_ROTATE_BYTES"):
         Settings.from_env({"ASYNCROSCOPY_LOG_ROTATE_BYTES": "lots"})
+    with pytest.raises(ValueError, match="ASYNCROSCOPY_POLL_S must be a finite number"):
+        Settings.from_env({"ASYNCROSCOPY_POLL_S": "nan"})
+
+
+def test_the_dark_frame_std_is_per_detector_and_above_zero():
+    assert Settings.from_env({"ASYNCROSCOPY_DARK_STD": '{"haadf": 4.2, "bf": 3}'}).dark_std == {"haadf": 4.2, "bf": 3.0}
+    for bad in ("4.2", '{"haadf": NaN}', '{"haadf": -1}', '{"haadf": 0}', '{"haadf": "high"}', "{haadf: 4.2}"):
+        with pytest.raises(ValueError, match="ASYNCROSCOPY_DARK_STD"):
+            Settings.from_env({"ASYNCROSCOPY_DARK_STD": bad})
 
 
 def test_empty_and_unset_keep_their_old_meanings():

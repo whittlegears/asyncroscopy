@@ -2,13 +2,14 @@
 
     START -> fov -> plan -> tile --(tile.remaining > 0)--> tile
                              |
-                             +--(otherwise)--> run -> stitch -> save -> home -> END
+                             +--(otherwise)--> run -> stitch -> home -> save -> END
 
 The field of view is read from the microscope and sixteen tiles are laid around the current stage position.
 Tiles are reached by image shift and each is checked against the tile before it. A tile that does not fit
-gets a bridging image closer to the last one. A tile with no signal (only detector noise) stops the map. If the
-field of view is too large for image shift alone, the stage moves between groups of tiles. The stitched map is
-saved as a file in the run's folder.
+gets a bridging image closer to the last one. A tile with no signal stops the map when the beam path is blocked,
+and is noted otherwise (vacuum, a hole). If the field of view is too large for image shift alone, the stage moves
+between groups of tiles. After the instrument is back home, the stitched map is saved as a file in the run's
+folder; a failed save is a note.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ def build(use: Steps) -> StateGraph:
         tolerance="{inputs.tolerance}",
         blank_between_images="{inputs.blank_between_images}",
         dark_std="{inputs.dark_std}",
+        dark_in_a_row="{inputs.dark_in_a_row}",
     ))
     graph.add_node("run", use.block(
         "collect_run",
@@ -51,7 +53,6 @@ def build(use: Steps) -> StateGraph:
         plan={"workflow": "map_4x4", "fov_m": "{tile.fov_m}", "overlap": "{inputs.overlap}"},
     ))
     graph.add_node("stitch", use.block("stitch_map", run="{run.run}"))
-    graph.add_node("save", use.block("save_map", map="{stitch.map}"))
     graph.add_node("home", use.block(
         "return_home",
         xy_m="{plan.centre_xy_m}",
@@ -60,15 +61,16 @@ def build(use: Steps) -> StateGraph:
         fov_m="{plan.start_fov_m}",
         move_stage="{plan.moves_stage}",
     ))
+    graph.add_node("save", use.block("save_map", maps=["{stitch.map}"]))
 
     graph.add_edge(START, "fov")
     graph.add_edge("fov", "plan")
     graph.add_edge("plan", "tile")
     graph.add_conditional_edges("tile", use.when("tile.remaining > 0", then="tile", otherwise="run", max_visits=40))
     graph.add_edge("run", "stitch")
-    graph.add_edge("stitch", "save")
-    graph.add_edge("save", "home")
-    graph.add_edge("home", END)
+    graph.add_edge("stitch", "home")
+    graph.add_edge("home", "save")
+    graph.add_edge("save", END)
     return graph
 
 

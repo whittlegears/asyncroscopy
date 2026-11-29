@@ -5,15 +5,16 @@
                +--(otherwise)--> tile
 
     tile -> eds -> eels --(tile.remaining > 0)--> tile                     one level, a batch of tiles at a time
-                     +--(otherwise)--> run -> stitch -> save -> maps
+                     +--(otherwise)--> run -> stitch -> maps
     maps --(tile.left > 0)--> tile                                         the next, finer level
-       +--(otherwise)--> home -> END
+       +--(otherwise)--> home -> save -> END
 
 Level 0 covers ``size_m`` at ``fov_m``. Each deeper level covers the same square at a field of view ``zoom``
-times smaller, and every level is stitched into its own map and saved as a file in the run's folder. Within a
-level the stage moves between groups of tiles and the tiles in a group are reached by image shift. Each tile is
-checked against the one before it, and a tile that does not fit gets a bridging image. A tile with no signal
-(only detector noise) stops the map.
+times smaller, and every level is stitched into its own map. Within a level the stage moves between groups of
+tiles and the tiles in a group are reached by image shift. Each tile is checked against the one before it, and a
+tile that does not fit gets a bridging image. A tile with no signal stops the map when the beam path is blocked,
+and is noted otherwise (vacuum, a hole). After the instrument is back home, every level's map is saved as a file
+in the run's folder; a failed save is a note.
 
 The inner loop is ``tile -> eds -> eels``. ``tile`` takes up to ``batch`` tiles a visit and stops early at a
 tile due for spectra, where ``eds`` and ``eels`` each take a spectrum if switched on. To do more at those
@@ -99,6 +100,7 @@ def build(use: Steps) -> StateGraph:
         tolerance="{inputs.tolerance}",
         blank_between_images="{inputs.blank_between_images}",
         dark_std="{inputs.dark_std}",
+        dark_in_a_row="{inputs.dark_in_a_row}",
     ))
     graph.add_node("eds", use.block(
         "spectrum_here",
@@ -132,7 +134,6 @@ def build(use: Steps) -> StateGraph:
         plan={"workflow": "map_sample", "level": "{tile.level}", "size_m": "{inputs.size_m}", "fov_m": "{tile.fov_m}", "overlap": "{inputs.overlap}"},
     ))
     graph.add_node("stitch", use.block("stitch_map", run="{run.run}", stage_sigma_m="{inputs.stage_sigma_m}"))
-    graph.add_node("save", use.block("save_map", map="{stitch.map}"))
     graph.add_node("maps", use.block("keep", value="{stitch.map}"))
     graph.add_node("home", use.block(
         "return_home",
@@ -142,6 +143,7 @@ def build(use: Steps) -> StateGraph:
         fov_m="{plan.start_fov_m}",
         move_stage="{plan.moves_stage}",
     ))
+    graph.add_node("save", use.block("save_map", maps="{maps.items}"))
 
     # Ask a person about a large plan
     graph.add_edge(START, "plan")
@@ -153,10 +155,11 @@ def build(use: Steps) -> StateGraph:
     graph.add_conditional_edges("eels", use.when("tile.remaining > 0", then="tile", otherwise="run", max_visits=VISITS))
     # stitch the level, then go on to the next level or home
     graph.add_edge("run", "stitch")
-    graph.add_edge("stitch", "save")
-    graph.add_edge("save", "maps")
+    graph.add_edge("stitch", "maps")
     graph.add_conditional_edges("maps", use.when("tile.left > 0", then="tile", otherwise="home", max_visits=VISITS))
-    graph.add_edge("home", END)
+    # save every level's map as a file once the instrument is back
+    graph.add_edge("home", "save")
+    graph.add_edge("save", END)
     return graph
 
 

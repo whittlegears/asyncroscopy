@@ -28,6 +28,8 @@ import math
 from dataclasses import dataclass
 
 DEFAULT_MAX_BEAM_CURRENT_AGE_S = 900.0
+# The get_parameters readings beam_path_blocked judges. A reply with none of them cannot say whether the beam is blocked.
+BEAM_PATH_KEYS = ("column_valves", "screen")
 
 
 def beam_path_blocked(parameters: dict) -> str | None:

@@ -13,6 +13,8 @@ from tiled.server import SimpleTiledServer
 
 from asyncroscopy.workflows import get_workflow
 from asyncroscopy.workflows.runner import resume_workflow, run_workflow
+from asyncroscopy.data import views
+from asyncroscopy.workflows.shipped_blocks import NO_SIGNAL_NOTE, STD_IN_TEXT
 from asyncroscopy.workflows.survey_blocks import MATCH_TOLERANCE
 from pytemlib_mcp.analysis_server import create_server
 from pytemlib_mcp.analysis_server.map_store import pixel_to_stage
@@ -63,10 +65,21 @@ def test_the_4_by_4_map_needs_no_settings_and_checks_each_tile_as_it_is_taken(tm
     assert checks[0]["search_m"] == pytest.approx(MATCH_TOLERANCE * 3.0e-7)
     assert record["outputs"]["stitch"]["map"] == "map_abc_map_v1"
     assert dict(analysis.log)["collect_map_run"]["fov_m"] == 3.0e-7
-    # The stitched map is saved in the run's own folder and the record names the file.
+    # Once the instrument is back home, the stitched map is saved in the run's own folder and the record names the file.
     saved = tmp_path / "runs" / record["run_id"] / "map_abc_map_v1.tif"
-    assert record["files"] == [str(saved)] and record["outputs"]["save"]["file"] == str(saved)
+    assert record["files"] == [str(saved)] and record["outputs"]["save"] == {"files": [str(saved)], "note": ""}
     assert (tifffile.imread(saved) == MAP_PIXELS).all()
+    names = instrument.names()
+    assert names[-1] == "Twin_blank_beam" and "Twin_set_fov" in names[-3:]  # home came before the save, which calls no instrument tool
+
+
+def test_a_map_that_cannot_be_saved_as_a_file_ends_done_with_a_note(tmp_path):
+    instrument, analysis, state, checks = survey_twin()
+    analysis.tools["read_map_block"] = lambda a: "Error: the analysis server lost the map"
+    state["fov"] = 3.0e-7
+    record = run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path))
+    assert record["state"] == "done" and record["outputs"]["save"]["files"] == [] and record.get("files") is None, record
+    assert "map_abc_map_v1 was not saved as a file" in record["outputs"]["save"]["note"] and state["shift"] == [0.0, 0.0]
 
 
 def test_a_tile_that_does_not_fit_gets_a_bridging_image_closer_to_the_last(tmp_path):
@@ -246,35 +259,116 @@ def test_a_sample_map_with_eds_gives_its_stitched_map_an_eds_point_where_each_sp
     assert ("Twin_place_beam", {"position": [0.25, 0.75]}) in instrument.log
 
 
-def stats(std: float) -> str:
-    """view_data's text for an image with this pixel std."""
-    return f"img: image, shape [512, 512], uint16\nstatistics of the pixels read: min 1, max 900, mean 423.2, std {std:.4g}, p1 2, median 400, p99 800"
+RNG = np.random.default_rng(5)
+DARK = RNG.normal(423.0, 4.14, (64, 64)).round()  # like the closed-valve HAADF frames of 2026-11-28 (docs/measurements)
+LIT = RNG.gamma(1.5, 4000.0, (64, 64)).round()  # a std of about 4900, like the lit tile of that day
+OPEN = {"column_valves": "Opened", "screen": "Retracted"}
+CLOSED = {"column_valves": "Closed", "screen": "Retracted"}
+PER_DETECTOR = {"haadf": 4.2}
 
 
-def test_a_tile_with_only_detector_noise_stops_the_map_and_says_why(tmp_path, monkeypatch):
-    # Two lit tiles, then the column valves close: the third tile has the dark-frame std.
+def image_text(pixels: np.ndarray) -> str:
+    """view_data's text for an image, with the statistics line the data views write."""
+    return f"img / image/HAADF: image, shape [64, 64], uint16\nstatistics of the pixels read: {views._stats(pixels)}"
+
+
+def dark_twin(dark_from: int, readings: dict | None = None):
+    """survey_twin whose images are dark from image ``dark_from`` on. view_data has the image only as image/HAADF, as a
+    device that stores the detector in capitals does. ``readings``: what get_parameters reports; None: it has none."""
     instrument, analysis, state, checks = survey_twin()
-    instrument.tools["view_data"] = lambda a: stats(4908.0 if state["taken"] <= 2 else 4.143)
+
+    def view(args):
+        if args.get("dataset") != "image/HAADF":
+            return f"Error: {args['key']!r} has no dataset {args.get('dataset')!r}; it has:\nimage/: 1 x (64, 64) uint16 (shape of HAADF)"
+        return image_text(DARK if state["taken"] > dark_from else LIT)
+
+    instrument.tools["view_data"] = view
+    if readings is not None:
+        instrument.tools["Twin_get_parameters"] = lambda a: readings
     state["fov"] = 3.0e-7
-    record = run(run_workflow("map_4x4", {"dark_std": 4.2}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "input"))
-    assert record["state"] == "failed" and "no signal at tile 2" in record["error"] and "4.143" in record["error"], record
+    return instrument, analysis, state
+
+
+def test_the_std_is_read_from_what_the_data_views_write():
+    for pixels in (DARK, LIT, np.full((8, 8), 123456.0)):
+        found = STD_IN_TEXT.search(image_text(pixels))
+        assert float(found.group(1)) == pytest.approx(pixels.std(), rel=1e-3, abs=1e-9)
+
+
+def test_a_dark_tile_stops_the_map_when_the_column_valves_are_closed(tmp_path):
+    # Two lit tiles, then the valves close.
+    instrument, analysis, state = dark_twin(2, CLOSED)
+    record = run(run_workflow("map_4x4", {"dark_std": PER_DETECTOR}, instrument=instrument, analysis=analysis, state_dir=tmp_path))
+    assert record["state"] == "failed" and "no signal at tile 2" in record["error"] and "column valves are closed" in record["error"], record
     assert state["taken"] == 3 and state["blanked"] and state["shift"] == [0.0, 0.0] and "assemble_map" not in analysis.names()
-    # The stack's setting gives the same stop when the run gives no dark_std.
-    instrument, analysis, state, checks = survey_twin()
-    instrument.tools["view_data"] = lambda a: stats(0.36)
-    monkeypatch.setenv("ASYNCROSCOPY_DARK_STD", "0.5")
-    record = run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "setting"))
-    assert record["state"] == "failed" and "no signal at tile 0" in record["error"] and state["taken"] == 1, record
 
 
-def test_with_blank_between_images_off_the_beam_stays_on_between_tiles_and_is_blanked_at_the_end(tmp_path):
+def test_a_dark_tile_over_an_open_beam_path_is_noted_and_the_map_goes_on(tmp_path):
+    instrument, analysis, state = dark_twin(2, OPEN)
+    record = run(run_workflow("map_4x4", {"dark_std": PER_DETECTOR}, instrument=instrument, analysis=analysis, state_dir=tmp_path))
+    assert record["state"] == "done", record
+    signal = record["outputs"]["tile"]["signal"]
+    assert signal["dark_std"] == PER_DETECTOR and signal["dataset"] == {"haadf": "image/HAADF"}
+    assert [n["tile"] for n in signal["no_signal"]] == list(range(2, 16)) and signal["no_signal"][0]["note"] == NO_SIGNAL_NOTE
+    assert record["outputs"]["stitch"]["map"] == "map_abc_map_v1"
+
+
+def test_where_the_beam_path_is_not_reported_dark_images_in_a_row_stop_the_map(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASYNCROSCOPY_DARK_STD", '{"HAADF": 4.2}')  # the stack's setting, its detector named in capitals
+    # Every image dark from the first: the map stops at the second.
+    instrument, analysis, state = dark_twin(0)
+    record = run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "a"))
+    assert record["state"] == "failed" and "no signal at tile 1" in record["error"] and "last 2 images" in record["error"], record
+    # A lit first tile, then dark: with the default the map goes on and notes them; with dark_in_a_row 3 it stops.
+    instrument, analysis, state = dark_twin(1)
+    record = run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "b"))
+    assert record["state"] == "done" and len(record["outputs"]["tile"]["signal"]["no_signal"]) == 15, record
+    instrument, analysis, state = dark_twin(1)
+    record = run(run_workflow("map_4x4", {"dark_in_a_row": 3}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "c"))
+    assert record["state"] == "failed" and "no signal at tile 3" in record["error"] and state["taken"] == 4, record
+    # A run turns the check off with null whatever the stack's setting.
+    instrument, analysis, state = dark_twin(0)
+    record = run(run_workflow("map_4x4", {"dark_std": None}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "d"))
+    assert record["state"] == "done" and "view_data" not in instrument.names(), record
+
+
+def test_a_dark_stage_map_stops_with_the_beam_blanked_before_every_stage_move(tmp_path):
+    instrument, analysis, state = dark_twin(1, CLOSED)
+    inputs = {"size_m": 5.0e-7, "fov_m": 3.0e-7, "move_by": "stage", "dark_std": PER_DETECTOR, "blank_between_images": False}
+    record = run(run_workflow("map_grid", inputs, instrument=instrument, analysis=analysis, state_dir=tmp_path))
+    assert record["state"] == "failed" and "no signal at tile 1" in record["error"] and "column valves are closed" in record["error"], record
+    assert state["blanked"] and state["stage"][:2] == [1e-6, 2e-6] and state["taken"] == 2
+    names = instrument.names()
+    assert all(names[i - 1] == "Twin_blank_beam" for i, name in enumerate(names) if name == "Twin_move_stage")
+    assert all(state["beam_on_at_acquire"])
+
+
+def test_with_blank_between_images_off_the_beam_is_blanked_when_the_tiles_end_fail_or_stop(tmp_path):
     instrument, analysis, state, checks = survey_twin()
     state["fov"] = 3.0e-7
-    record = run(run_workflow("map_4x4", {"blank_between_images": False}, instrument=instrument, analysis=analysis, state_dir=tmp_path))
-    assert record["state"] == "done", record
-    assert all(state["beam_on_at_acquire"]) and len(state["beam_on_at_acquire"]) == 16
-    assert instrument.names().count("Twin_blank_beam") == 1 and state["blanked"]  # only the run's cleanup blanks it
+    record = run(run_workflow("map_4x4", {"blank_between_images": False}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "a"))
+    assert record["state"] == "done" and all(state["beam_on_at_acquire"]) and len(state["beam_on_at_acquire"]) == 16, record
+    names = instrument.names()
+    # Blanked once as the tiles end, before stitching, and once by the run's cleanup.
+    assert names.count("Twin_blank_beam") == 2 and names[names.index("Twin_blank_beam") - 1] == "Twin_acquire_scanned_image"
     instrument, analysis, state, checks = survey_twin()
     state["fov"] = 3.0e-7
     run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "on"))
     assert instrument.names().count("Twin_blank_beam") == 17  # after each tile, and the cleanup
+    # A failed acquisition and a stop for no signal both blank the beam before the image shift is put back.
+    instrument, analysis, state, checks = survey_twin()
+    take = instrument.tools["Twin_acquire_scanned_image"]
+    instrument.tools["Twin_acquire_scanned_image"] = lambda a: "Error: the scan failed" if state["taken"] == 4 else take(a)
+    state["fov"] = 3.0e-7
+    record = run(run_workflow("map_4x4", {"blank_between_images": False}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "b"))
+    assert record["state"] == "failed" and state["blanked"] and blanked_before_shift_back(instrument.names(), "Twin_acquire_scanned_image")
+    instrument, analysis, state = dark_twin(2, CLOSED)
+    inputs = {"blank_between_images": False, "dark_std": PER_DETECTOR}
+    record = run(run_workflow("map_4x4", inputs, instrument=instrument, analysis=analysis, state_dir=tmp_path / "c"))
+    assert record["state"] == "failed" and state["blanked"] and blanked_before_shift_back(instrument.names(), "Twin_get_parameters")
+
+
+def blanked_before_shift_back(names: list[str], last_call: str) -> bool:
+    """Whether, after the last ``last_call``, the beam was blanked before the image shift was put back."""
+    after = names[len(names) - names[::-1].index(last_call):]
+    return "Twin_blank_beam" in after and after.index("Twin_blank_beam") < after.index("Twin_set_image_shift")

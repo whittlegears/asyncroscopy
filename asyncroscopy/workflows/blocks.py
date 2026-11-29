@@ -76,7 +76,8 @@ class Block:
     ``outputs`` maps a name to its type.
     ``tools`` are glob patterns of the instrument tools it may call.
     ``conditional_tools`` are instrument tools it calls only for some inputs. Lint does not require an endpoint to offer
-    them; a run that needs one the endpoint lacks fails in words at that call, before it acts.
+    them; a run that needs one the endpoint lacks fails in words at that call, which may come after the block has acted
+    (the signal check reads an image after taking it). A block says in its comments when it calls them.
     ``analysis_tools`` are the analysis server tools it may call.
     ``always`` are instrument tools the runner calls when the run ends for any reason, such as blanking the beam.
     ``acts`` is True when the block changes the instrument.

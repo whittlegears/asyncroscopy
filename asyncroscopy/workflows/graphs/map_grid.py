@@ -5,8 +5,9 @@
                       +--(otherwise)--> home -> run -> stitch -> save -> END
 
 Tiles are reached by image shift by default, so the stage does not move. Use ``move_by: stage`` for a square
-larger than the image shift can reach. A tile with no signal (only detector noise) stops the map. The stitched map
-is saved as a file in the run's folder. The run puts the instrument back as it found it and blanks the beam.
+larger than the image shift can reach. A tile with no signal stops the map when the beam path is blocked, and is
+noted otherwise (vacuum, a hole). The stitched map is saved as a file in the run's folder; a failed save is a note.
+The run puts the instrument back as it found it and blanks the beam.
 Each tile is a checkpoint, so a stopped or failed run continues at its next tile.
 """
 
@@ -64,6 +65,7 @@ def build(use: Steps) -> StateGraph:
         start_fov_m="{plan.start_fov_m}",
         blank_between_images="{inputs.blank_between_images}",
         dark_std="{inputs.dark_std}",
+        dark_in_a_row="{inputs.dark_in_a_row}",
     ))
     graph.add_node("home", use.block(
         "return_start",
@@ -81,7 +83,7 @@ def build(use: Steps) -> StateGraph:
         plan={"workflow": "map_grid", "size_m": "{inputs.size_m}", "fov_m": "{inputs.fov_m}", "overlap": "{inputs.overlap}"},
     ))
     graph.add_node("stitch", use.block("stitch_map", run="{run.run}", stage_sigma_m="{inputs.stage_sigma_m}"))
-    graph.add_node("save", use.block("save_map", map="{stitch.map}"))
+    graph.add_node("save", use.block("save_map", maps=["{stitch.map}"]))
 
     graph.add_edge(START, "plan")
     graph.add_edge("plan", "tile")
