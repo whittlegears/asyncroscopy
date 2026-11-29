@@ -24,7 +24,7 @@ import json
 import math
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
-from typing import Any
+from typing import Any, Callable
 
 import tango
 
@@ -147,20 +147,72 @@ def serves_hints(proxy: Any) -> bool:
 
 
 def with_config_args(hints: dict[str, dict], dev_class: str, prefix: str, commands, argument_hints: dict[str, dict]) -> dict[str, dict]:
-    """``hints`` with the ``args`` the MCP config gives (``mcp.argument_hints``: {"Class.command" or tool-name glob:
-    {"args": [...]}}) for each of ``commands`` that declares no ``args`` itself, such as a command of an older device
-    server that has no action_hints. What a device declares is never replaced. The first matching pattern wins."""
+    """``hints`` with what the MCP config gives (``mcp.argument_hints``: {"Class.command" or tool-name glob:
+    {"args": [...], "readback": {...}}}) for each of ``commands``, such as a command of an older device server that
+    has no action_hints. The first matching pattern wins.
+
+    ``args``: a command that declares none takes the config's. One that declares its own (a device, or the Tango range
+    of an attribute tool) keeps them; the config can only narrow them (``narrowed_args``), never widen them.
+    ``readback``: taken when the command declares none (the values a state reads back as, ``readback.ReadBack``).
+    The bridge checks the args of every command marked ``args_source: config``."""
     if not argument_hints:
         return hints
     out = dict(hints)
     for command in commands:
-        if (out.get(command) or {}).get("args"):
-            continue
         for pattern, hint in argument_hints.items():
-            if isinstance(hint, dict) and hint.get("args") and matched_overrides(tool_name(prefix, command), f"{dev_class}.{command}", {pattern: "x"}):
-                out[command] = {**(out.get(command) or {}), "args": list(hint["args"]), "args_source": "config"}
-                break
+            if not (isinstance(hint, dict) and matched_overrides(tool_name(prefix, command), f"{dev_class}.{command}", {pattern: "x"})):
+                continue
+            current = dict(out.get(command) or {})
+            if hint.get("args") and not current.get("args"):
+                current.update(args=list(hint["args"]), args_source="config")
+            elif hint.get("args"):
+                args, narrower = narrowed_args(current["args"], hint["args"])
+                if narrower:
+                    current.update(args=args, args_source="config")
+            if isinstance(hint.get("readback"), dict) and not current.get("readback"):
+                current["readback"] = dict(hint["readback"])
+            if current != (out.get(command) or {}):
+                out[command] = current
+            break
     return out
+
+
+def narrowed_args(declared: list, config: list) -> tuple[list, bool]:
+    """``declared`` args with each config arg of the same name laid over it so that it only narrows: the larger
+    ``min``, the smaller ``max`` (a number, or element by element for lists of the same length), the shared ``enum``
+    words. A config arg with no declared arg of its name, and a key the device leaves out, are not added. Returns
+    (args, whether anything was narrowed)."""
+    by_name = {a.get("name"): a for a in config if isinstance(a, dict) and a.get("name")}
+    out, changed = [], False
+    for arg in declared:
+        given = by_name.get(arg.get("name")) if isinstance(arg, dict) else None
+        if given is None:
+            out.append(arg)
+            continue
+        new = dict(arg)
+        for key, pick in (("min", max), ("max", min)):
+            new[key] = _narrower(arg.get(key), given.get(key), pick)
+            if new[key] is None:
+                del new[key]
+        if isinstance(given.get("enum"), list):
+            new["enum"] = [w for w in arg["enum"] if w in given["enum"]] if isinstance(arg.get("enum"), list) else list(given["enum"])
+        changed = changed or new != arg
+        out.append(new)
+    return out, changed
+
+
+def _narrower(declared: Any, given: Any, pick: Callable) -> Any:
+    """The narrower of two limits: ``pick`` (max for a minimum, min for a maximum) of two numbers, element by element
+    for two lists of one length; the declared limit when the config gives none, the config's when the device gives none."""
+    if given is None:
+        return declared
+    if declared is None:
+        return given
+    if isinstance(declared, list) and isinstance(given, list) and len(declared) == len(given):
+        return [_narrower(d, g, pick) for d, g in zip(declared, given)]
+    if _is_number(declared) and _is_number(given):
+        return pick(declared, given)
+    return declared
 
 
 def matched_overrides(name: str, key: str, overrides: dict[str, str]) -> list[str]:

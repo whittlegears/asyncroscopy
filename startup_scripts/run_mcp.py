@@ -114,8 +114,11 @@ class MCPConfig:
     beam_path: dict | None = None
     # mcp.command_timeout_s: how long one device command may take. None means the server's default (COMMAND_TIMEOUT_MILLIS).
     command_timeout_s: float | None = None
-    # mcp.never: {class or "*": [command names or globs]} that no endpoint runs (an older config's blocked_functions).
+    # mcp.never: {class or "*": [command names or globs]} that no endpoint runs.
     never: dict[str, list[str]] = field(default_factory=dict)
+    # An older config's mcp.blocked_functions: as before, kept from the agent endpoint only (build_command adds it to
+    # never there); the operator endpoint beside it still serves them.
+    agent_never: dict[str, list[str]] = field(default_factory=dict)
     # http_host 0.0.0.0 on a stack that is not simulated binds 127.0.0.1 unless this is true. The devices' simulated property says which it is.
     allow_remote_bind: bool = False
     # Bearer-token verification by the facility's token service. None means no token check. See docs/Operation/remote_access.md.
@@ -207,19 +210,37 @@ def _preconditions(mcp: dict, path) -> dict:
     return {'argument_hints': dict(raw.get('argument_hints') or {}), 'beam_path': raw.get('beam_path')}
 
 
+def _packaged_approvals(path) -> dict[str, list[str]]:
+    """The needs_approval of the packaged config (DEFAULT_CONFIG_PATH), for an agent config that gives none: without
+    it the DATA device's high-risk writes and any aberration corrector run unheld. Read from that file, so the two
+    cannot differ. Printed loudly; a config that wants no holds says needs_approval: {}."""
+    try:
+        packaged = (yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding='utf-8')) or {})['mcp']['needs_approval']
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
+        raise ConfigError([f'{path}: mcp.needs_approval is not given, and the packaged one in {DEFAULT_CONFIG_PATH} cannot be read '
+                           f'({type(exc).__name__}: {exc}); give needs_approval in this config']) from exc
+    if not isinstance(packaged, dict) or not all(isinstance(v, list) for v in packaged.values()):
+        raise ConfigError([f'{path}: mcp.needs_approval is not given, and the packaged one in {DEFAULT_CONFIG_PATH} is not '
+                           '{class or selector: [commands]}; give needs_approval in this config'])
+    print(f'[config] WARNING {path}: mcp.needs_approval is not given, so the packaged one from {DEFAULT_CONFIG_PATH} holds '
+          f'these calls for a person: {json.dumps(packaged)}. Give needs_approval in this config to choose your own '
+          '(needs_approval: {} holds none).', file=sys.stderr, flush=True)
+    return {str(k): [str(c) for c in v] for k, v in packaged.items()}
+
+
 def _translate_old_keys(mcp: dict, path) -> None:
     """Read the keys of an older MCP config in their new places, with a warning, so its YAML still starts:
-    mcp.blocked_functions (never run) goes into mcp.never, and mcp.analysis_url into mcp.urls.analysis."""
+    mcp.blocked_functions (kept from the agent endpoint, as before) goes into agent_never, mcp.analysis_url into
+    mcp.urls.analysis, and a config with no needs_approval gets the packaged one (``_packaged_approvals``)."""
     blocked = mcp.pop('blocked_functions', None)
     if blocked:
         if not isinstance(blocked, dict) or not all(isinstance(v, list) for v in blocked.values()):
             raise ConfigError([f'{path}: mcp.blocked_functions must map a class (or "*") to a list of command names'])
-        never = {str(k): [str(c) for c in v] for k, v in (mcp.get('never') or {}).items()}
-        for dev_class, commands in blocked.items():
-            never[str(dev_class)] = list(dict.fromkeys(never.get(str(dev_class), []) + [str(c) for c in commands]))
-        mcp['never'] = never
-        print(f'[config] {path}: mcp.blocked_functions is read as mcp.never (no endpoint runs those commands); '
-              'rename it to mcp.never', file=sys.stderr, flush=True)
+        mcp['agent_never'] = {str(k): [str(c) for c in v] for k, v in blocked.items()}
+        print(f'[config] {path}: mcp.blocked_functions is read as before: the agent endpoint does not run those commands, and '
+              'the operator endpoint still does. Move them to mcp.never to keep them from every endpoint', file=sys.stderr, flush=True)
+    if mcp.get('needs_approval') is None and str(mcp.get('endpoint_role', 'agent')) == 'agent':
+        mcp['needs_approval'] = _packaged_approvals(path)
     url = mcp.pop('analysis_url', None)
     if url:
         urls = dict(mcp.get('urls') or {})
@@ -240,7 +261,7 @@ def load_config(path: Path) -> Config:
     raw = fill_placeholders(raw)
     values = read_settings(raw, SETTINGS)
     _translate_old_keys(raw['mcp'], path)
-    needs_approval = values['mcp.needs_approval'] or {}
+    needs_approval = values['mcp.needs_approval'] or raw['mcp'].get('needs_approval') or {}  # the packaged one when none is given
     if not all(isinstance(names, list) for names in needs_approval.values()):
         raise ConfigError(['mcp.needs_approval must map a class (or "*") to a list of command names'])
     # Settings the GUI has no widget for, such as safety, trace and auth, are read straight from the YAML.
@@ -277,6 +298,7 @@ def load_config(path: Path) -> Config:
             **_preconditions(mcp, path),
             command_timeout_s=_command_timeout(mcp, path),
             never={str(k): [str(c) for c in v] for k, v in (mcp.get('never') or {}).items()},
+            agent_never=dict(mcp.get('agent_never') or {}),
             allow_remote_bind=mcp.get('allow_remote_bind') is True,
             # A relative public_key_file is read from the project directory. Dev tokens live under outputs/dev_tokens.
             auth=AuthSettings.from_config(mcp.get('auth'), base_dir=PROJECT_DIR),
@@ -387,8 +409,12 @@ def build_command(config: Config) -> list[str]:
         command.extend(['--argument-hints-json', json.dumps(config.mcp.argument_hints)])
     if config.mcp.beam_path is not None:
         command.extend(['--beam-path-json', json.dumps(config.mcp.beam_path)])
-    if config.mcp.never:
-        command.extend(['--never-json', json.dumps(config.mcp.never)])
+    never = {k: list(v) for k, v in config.mcp.never.items()}
+    if config.mcp.endpoint_role == 'agent':  # an older config's blocked_functions hide commands from agents only
+        for dev_class, commands in config.mcp.agent_never.items():
+            never[dev_class] = list(dict.fromkeys(never.get(dev_class, []) + commands))
+    if never:
+        command.extend(['--never-json', json.dumps(never)])
     if config.mcp.command_timeout_s is not None:
         command.extend(['--command-timeout-s', str(config.mcp.command_timeout_s)])
     if config.mcp.allow_remote_bind:

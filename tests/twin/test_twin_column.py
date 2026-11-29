@@ -7,7 +7,7 @@ import time
 import pytest
 import tango
 
-from asyncroscopy.routines.beam import SCANNING_BEAM_PATH_BLOCKS, beam_path_blocked
+from asyncroscopy.routines.beam import beam_path_blocked, beam_path_shut
 from tests.twin.test_twin_device import acquire
 
 PLAN = {"box_m": [-1.0e-7, 1.0e-7, -1.0e-7, 1.0e-7], "fov_m": 1.0e-7, "overlap": 0.0, "imsize": 32, "dwell_s": 1e-6, "stitch": False}
@@ -39,7 +39,7 @@ def test_the_rule_reads_what_both_backends_report():
     assert "column valves" in beam_path_blocked({"column_valves": "Closed"})
     # The screen rule is the Mapper's (its scanning detectors), not a rule for every acquisition.
     assert beam_path_blocked({"column_valves": "Opened", "screen": "Inserted"}) is None
-    assert "screen" in beam_path_blocked({"column_valves": "Opened", "screen": "Inserted"}, SCANNING_BEAM_PATH_BLOCKS)
+    assert "screen" in beam_path_shut({"column_valves": "Opened", "screen": "Inserted"})
 
 
 def test_closed_valves_give_a_black_image(mapping_twin_proxy, mapping_scan_proxy):

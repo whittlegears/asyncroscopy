@@ -9,6 +9,7 @@ the real class name, since that config names it.
 import asyncio
 import json
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -273,7 +274,9 @@ mcp:
 """
 
 
-def test_an_old_config_starts_with_its_blocked_functions_never_run_and_its_analysis_url_in_urls(tmp_path, capsys):
+def test_an_old_config_starts_with_its_blocked_functions_kept_from_agents_and_its_analysis_url_in_urls(tmp_path, capsys):
+    import yaml
+
     from asyncroscopy.mcp import mcp_server
 
     path = tmp_path / "run_mcp_gui.yaml"
@@ -281,12 +284,24 @@ def test_an_old_config_starts_with_its_blocked_functions_never_run_and_its_analy
     run_mcp = _launcher()
     config = run_mcp.load_config(path)
     warned = capsys.readouterr().err
-    assert "blocked_functions is read as mcp.never" in warned and "analysis_url is read as mcp.urls.analysis" in warned
-    assert config.mcp.never["CEOSCorrector"] == ["correct_aberration", "measure_c1a1"] and config.mcp.needs_approval == {}
+    assert "the agent endpoint does not run those commands" in warned and "analysis_url is read as mcp.urls.analysis" in warned
+    assert config.mcp.agent_never["CEOSCorrector"] == ["correct_aberration", "measure_c1a1"] and not config.mcp.never
+
+    def never_of(cfg):
+        command = run_mcp.build_command(cfg)
+        return json.loads(mcp_server.parse_args(command[command.index("asyncroscopy.mcp.mcp_server") + 1:]).never_json)
+
+    assert never_of(config)["DATA"] == ["configure", "start_tiled_server"]
+    assert never_of(run_mcp.operator_config(replace(config, mcp=replace(config.mcp, operator_port=8002)))) == {}  # as before: agents only
     command = run_mcp.build_command(config)
     args = mcp_server.parse_args(command[command.index("asyncroscopy.mcp.mcp_server") + 1:])
-    assert json.loads(args.never_json)["DATA"] == ["configure", "start_tiled_server"]
     assert json.loads(args.urls_json)["analysis"] == "http://analysis.example.test/mcp"
+    # It gives no needs_approval: the packaged config's holds, read from that file, and the warning names them.
+    packaged = yaml.safe_load(run_mcp.DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))["mcp"]["needs_approval"]
+    assert config.mcp.needs_approval == packaged and packaged.get("@corrector") and "WARNING" in warned and "needs_approval is not given" in warned
+    assert json.loads(args.needs_approval_json) == packaged
+    path.write_text(OLD_GUI_YAML + "  needs_approval: {}\n", encoding="utf-8")  # an explicit choice of no holds is kept
+    assert run_mcp.load_config(path).mcp.needs_approval == {}
     path.write_text(OLD_GUI_YAML + "  urls: {analysis: http://other.example.test/mcp}\n", encoding="utf-8")
     with pytest.raises(Exception, match="disagree"):
         run_mcp.load_config(path)

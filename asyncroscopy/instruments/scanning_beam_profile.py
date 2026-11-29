@@ -29,7 +29,7 @@ import tango
 
 from asyncroscopy.jobs.mapping.plan import stated_dose
 from asyncroscopy.jobs.mapping.profile import Cost, InstrumentProfile, Setting
-from asyncroscopy.routines.beam import DEFAULT_MAX_BEAM_CURRENT_AGE_S, SCANNING_BEAM_PATH_BLOCKS, BeamCurrentRefused, beam_current, beam_path_blocked, check_current_at_start
+from asyncroscopy.routines.beam import DEFAULT_MAX_BEAM_CURRENT_AGE_S, BeamCurrentRefused, beam_current, beam_path_shut, beam_path_unread, check_current_at_start
 from asyncroscopy.routines.dose import EDS_DOSE_SPREAD_M, frame_dose
 from asyncroscopy.routines.grid import max_exposures
 
@@ -143,14 +143,22 @@ class ScanningBeamProfile(InstrumentProfile):
             )
 
     def check_start(self, job: dict) -> None:
-        """At start and on every resume. The beam must be able to reach the detector (closed column valves or an
-        inserted screen would make every tile black). A plan with a dose budget also needs its current again: the
-        start may come long after the reserve, so the current must still be usable and no higher than the one the
-        budget was checked with (routines/beam.py)."""
-        parameters, _ = self._parameters()
-        blocked = beam_path_blocked(parameters, SCANNING_BEAM_PATH_BLOCKS)
-        if blocked:
-            raise RuntimeError(f"the map cannot start: {blocked}")
+        """At start and on every resume. The beam must be able to reach the detector: each beam-path reading the
+        instrument reports must be its open value (``beam_path_shut``), else every tile is black. A reading it does
+        not report does not refuse; the job notes it (``notes``). A plan with a dose budget also needs its current
+        again: the start may come long after the reserve, so the current must still be usable and no higher than the
+        one the budget was checked with (routines/beam.py)."""
+        parameters, failure = self._parameters()
+        shut = beam_path_shut(parameters)
+        if shut:
+            raise RuntimeError(f"the map cannot start: {shut}")
+        unread = beam_path_unread(parameters)
+        if unread:
+            note = (f"the beam path was not fully checked at start: the instrument does not report {', '.join(unread)}"
+                    + (f" ({failure})" if failure else ""))
+            notes = job.setdefault("notes", [])
+            if note not in notes:
+                notes.append(note)
         plan = job["resolved_plan"]
         if plan.get("dose_budget_e_per_a2") is None and DOSE_BUDGET not in (plan.get("budgets") or {}):
             return

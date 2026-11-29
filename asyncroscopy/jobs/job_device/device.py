@@ -562,6 +562,7 @@ class JobDevice(SuspenderChecks, LimitChecks, JobFiles, JobWorker, DryRunCalls, 
                 "last_error": job["last_error"],
                 "suspended": job.get("suspended"),
                 **({"pause_requested": True} if job.get("pause_requested") else {}),
+                **({"notes": list(job["notes"])} if job.get("notes") else {}),  # what a check could not judge (check_start)
                 **({"phase": phase} if (phase := getattr(self, "phase", lambda _job: None)(job)) else {}),
             }
         )

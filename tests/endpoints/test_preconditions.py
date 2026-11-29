@@ -18,6 +18,7 @@ import tango
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
+from asyncroscopy.mcp.components.preconditions import check_beam_path
 from asyncroscopy.mcp.descriptors import argument_problem, with_config_args
 from asyncroscopy.mcp.mcp_server import MCPServer
 from asyncroscopy.routines.beam import beam_path_blocked
@@ -264,6 +265,86 @@ def test_every_spectra_endpoint_refuses_the_word_of_2026_11_28_and_a_closed_colu
     assert scope.calls == []
     scope.state.update(is_accelerator_on=True, beam_stopper="Inserted")  # diffraction with the stopper is not refused
     assert server.tools["AutoScriptMicroscope"]["acquire_camera_image"]().structured_content == {"result": "camera_old.h5"}
+
+
+@pytest.mark.parametrize("valves", ["NotAllowed", "Moving"])  # AutoScript's interlocked closed state, and a word nobody listed
+def test_valves_that_are_not_opened_are_refused_by_the_shipped_rule_and_the_packaged_default(monkeypatch, tmp_path, valves):
+    assert beam_path_blocked({"column_valves": valves}) and beam_path_blocked({"column_valves": "Opened"}) is None
+    hints, beam_path, role = shipped("mcp.yaml")
+    scope = OldScope(valves=valves, is_accelerator_on=True)
+    server = serve(monkeypatch, tmp_path, {"lab/scope/1": Proxy("AutoScriptMicroscope", scope, OLD_COMMANDS)},
+                   role=role, argument_hints=hints, beam_path=beam_path)
+    with pytest.raises(ToolError, match=f"column valves {valves}: column valves that are not opened"):
+        server.tools["AutoScriptMicroscope"]["acquire_scanned_image"](["haadf"])
+    assert scope.calls == []
+    with pytest.raises(ValueError, match="one of values and open_when"):
+        check_beam_path({"blocked_when": {"column_valves": {"values": ["closed"], "open_when": ["opened"]}}})
+
+
+def test_a_corrector_is_related_to_the_microscope_by_its_kind_whatever_its_class(monkeypatch, tmp_path):
+    class OldCorrector:
+        calls = []
+
+        def correct_aberration(self, which):
+            return "ok"
+
+        def acquire_ronchigram(self):
+            self.calls.append("acquire_ronchigram")
+            return "ronchigram.h5"
+
+    hints, beam_path, role = shipped("mcp.yaml")
+    scope, corrector = OldScope(valves="Closed", is_accelerator_on=True), OldCorrector()
+    commands = {"correct_aberration": (T.DevString, T.DevString), "acquire_ronchigram": (T.DevVoid, T.DevString)}
+    server = serve(monkeypatch, tmp_path, {"lab/scope/1": Proxy("AutoScriptMicroscope", scope, OLD_COMMANDS),
+                                           "lab/corrector/1": Proxy("CORRECTOR", corrector, commands)},
+                   role="operator", argument_hints=hints, beam_path=beam_path)
+    assert server.devices["CORRECTOR"].corrector
+    with pytest.raises(ToolError, match=r"column valves Closed.*AutoScriptMicroscope_get_parameters"):
+        server.tools["CORRECTOR"]["acquire_ronchigram"]()
+    assert corrector.calls == []
+
+
+class ScreenScope(OldScope):
+    """An old microscope with a screen it reads as Inserted or Retracted, and valves the vacuum may hold shut."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.state["screen"] = "Inserted"
+
+    def set_screen(self, position):
+        self.state["screen"] = "Inserted" if position.lower().startswith("in") else "Retracted"
+
+    def set_column_valves(self, state):
+        if self.valves != "NotAllowed":
+            super().set_column_valves(state)
+
+
+def test_the_config_gives_the_words_a_state_reads_back_as_and_why_valves_stay_shut(monkeypatch, tmp_path):
+    from asyncroscopy.mcp import readback
+
+    monkeypatch.setattr(readback, "SETTLE_S", 0.0)
+    hints, beam_path, role = shipped("mcp.yaml")
+    scope = ScreenScope(valves="NotAllowed")
+    server = serve(monkeypatch, tmp_path, {"lab/scope/1": Proxy("AutoScriptMicroscope", scope, {**OLD_COMMANDS, "set_screen": (T.DevString, T.DevVoid)})},
+                   role="operator", argument_hints=hints, beam_path=beam_path)
+    reply = json.loads(text(server.tools["AutoScriptMicroscope"]["set_screen"]("out")))
+    assert reply["read_back"]["verified"] is True and reply["read_back"]["value"] == "Retracted"  # 'out' reads back as Retracted
+    with pytest.raises((ToolError, RuntimeError), match="vacuum interlock may forbid opening") as refused:
+        server.tools["AutoScriptMicroscope"]["set_column_valves"]("open")
+    assert "another spelling" not in str(refused.value)
+
+
+def test_config_args_only_narrow_what_a_device_or_attribute_declares():
+    declared = {"set_exposure_time": {"args": [{"name": "value", "units": "s", "min": 1e-6, "max": 5.0}], "role": "setting.set"}}
+    wider = with_config_args(declared, "Gatan", "EELS", ["set_exposure_time"], {"Gatan.set_*": {"args": [{"name": "value", "min": 0.0, "max": 10.0}]}})
+    assert wider == declared  # a wider range changes nothing
+    narrow = with_config_args(declared, "Gatan", "EELS", ["set_exposure_time"], {"EELS_set_exposure_time": {"args": [{"name": "value", "min": 0.0, "max": 2.0}]}})
+    assert narrow["set_exposure_time"]["args"] == [{"name": "value", "units": "s", "min": 1e-6, "max": 2.0}]
+    assert narrow["set_exposure_time"]["args_source"] == "config" and narrow["set_exposure_time"]["role"] == "setting.set"
+    words = {"set_mode": {"args": [{"name": "mode", "enum": ["a", "b", "c"]}]}}
+    assert with_config_args(words, "X", "X", ["set_mode"], {"X.*": {"args": [{"name": "mode", "enum": ["b", "z"]}]}})["set_mode"]["args"][0]["enum"] == ["b"]
+    readback_only = with_config_args({}, "X", "X", ["set_screen"], {"X.set_screen": {"readback": {"values": {"out": "Retracted"}}}})
+    assert readback_only["set_screen"] == {"readback": {"values": {"out": "Retracted"}}}
 
 
 def test_the_checks_are_read_from_one_shared_file_not_from_an_endpoint_config(tmp_path):

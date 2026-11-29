@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 
 from asyncroscopy.core.names import ENVELOPE_VERBS
-from asyncroscopy.safety.policy import OFF_OBJECTS, PROBE_WORDS, RETREAT_VERBS, STOP_VERBS, _word_list, is_read_only, is_safe_stop
+from asyncroscopy.safety.policy import ABERRATION_WORDS, OFF_OBJECTS, PROBE_WORDS, RETREAT_VERBS, STOP_VERBS, _word_list, is_read_only, is_safe_stop
 
 # Things whose off switch counts as blanking the beam.
 # A gun, filament, high tension or emission source is left out because it takes hours to come back.
@@ -100,7 +100,7 @@ def role_for(dev_class: str, command: str, *, envelope: bool = False, probe: boo
         return "detector.setup"
     if "feedback" in w:
         return "probe.feedback"
-    if words and words[0] in ("measure", "correct") and (w & {"aberration", "aberrations"} or any(_ABERRATION.match(x) for x in w)):
+    if words and words[0] in ("measure", "correct") and (w & ABERRATION_WORDS or any(_ABERRATION.match(x) for x in w)):
         return "optics.aberration"
     if ("shift" in w and w & {"image", "beam"}) or (words and words[0] == "aim"):
         return "optics.shift"
