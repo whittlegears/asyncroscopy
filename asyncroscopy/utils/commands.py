@@ -33,7 +33,9 @@ guessing from the command's name:
 - ``stop``: a no-argument command the emergency stop calls;
 - ``routine``: auto mode runs it without a person;
 - ``role``: its canonical action role (``asyncroscopy.core.names.ROLES``). While the command runs it is
-  ``asyncroscopy.data.record.acting_role``, so an acquisition it saves records it as its ``acquisition_type``.
+  ``asyncroscopy.data.record.acting_role``, so an acquisition it saves records it as its ``acquisition_type``;
+- ``readback``: how the MCP bridge reads the setting back after the command (``asyncroscopy.mcp.readback``): a
+  command name, or {"command", "key" (an entry of its JSON reply), "values" ({asked: as read}), "settle_s"}.
 """
 
 from __future__ import annotations
@@ -59,8 +61,13 @@ def summary(func: Callable[..., Any]) -> str:
     return " ".join(doc.split("\n\n", 1)[0].split())
 
 
-def _declaration(risk: str | None, operator_only: bool | None, stop: bool | None, routine: bool | None, role: str | None) -> dict[str, Any]:
+def _declaration(risk: str | None, operator_only: bool | None, stop: bool | None, routine: bool | None, role: str | None,
+                 readback: str | dict | None = None) -> dict[str, Any]:
     found: dict[str, Any] = {}
+    if readback is not None:
+        if not isinstance(readback, (str, dict)):
+            raise ValueError(f"readback must be a command name or a dict, got {readback!r}")
+        found["readback"] = readback
     if risk is not None:
         if risk not in ("low", "high"):
             raise ValueError(f"risk must be 'low' or 'high', got {risk!r}")
@@ -83,8 +90,8 @@ def _acting_as(func: Callable[..., Any], role: str) -> Callable[..., Any]:
 
 
 def command(f: Callable[..., Any] | None = None, *, risk: str | None = None, operator_only: bool | None = None, stop: bool | None = None,
-            routine: bool | None = None, role: str | None = None, **kwargs: Any) -> Any:
-    declared = _declaration(risk, operator_only, stop, routine, role)
+            routine: bool | None = None, role: str | None = None, readback: str | dict | None = None, **kwargs: Any) -> Any:
+    declared = _declaration(risk, operator_only, stop, routine, role, readback)
 
     def decorate(func: Callable[..., Any]) -> Any:
         options = dict(kwargs)  # a decorator reused on several functions must not share their docs

@@ -61,7 +61,7 @@ def test_wrapper_logs_successful_and_failed_calls(monkeypatch, tmp_path):
         return f"moved {position}"
 
     _, wrapper = _wrapper(monkeypatch, tmp_path, move)
-    assert wrapper("1e-9") == "moved 1e-9"
+    assert wrapper("1e-9").structured_content == {"result": "moved 1e-9"}  # a stage move says it is not read back
     with pytest.raises(RuntimeError):
         wrapper("bad")
     rows = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
@@ -73,7 +73,7 @@ def test_wrapper_logs_successful_and_failed_calls(monkeypatch, tmp_path):
 
 def test_logging_is_off_by_default(monkeypatch, tmp_path):
     server, wrapper = _wrapper(monkeypatch, tmp_path, lambda position: "ok", log=False)
-    assert wrapper("x") == "ok"
+    assert wrapper("x").structured_content == {"result": "ok"}
     assert server.tool_log is None and not (tmp_path / "calls.jsonl").exists()
 
 

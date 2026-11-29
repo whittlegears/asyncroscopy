@@ -10,7 +10,8 @@ A device command's facts come from, in order:
 2. what the device declares in its ``action_hints`` attribute, per command: ``risk`` ("low" or "high"),
    ``operator_only``, ``stop`` (a no-argument command stop_all calls), ``routine`` (auto mode runs it
    without a person), ``role`` (``asyncroscopy.core.names.ROLES``; a read role also says the command
-   only observes). A Python device declares them with ``asyncroscopy.utils.commands.command(risk=..., ...)``
+   only observes), ``readback`` (how the MCP bridge reads the setting back after the command: a command name, or
+   {"command", "key", "values", "settle_s"}; see ``asyncroscopy.mcp.readback``). A Python device declares them with ``asyncroscopy.utils.commands.command(risk=..., ...)``
    on its base class, so every vendor and twin subclass inherits them; a YAML instrument from its file.
    Tango's own State, Status (low, read) and Init (high, operator only) need no declaration;
 3. the safety policy's name rules (``asyncroscopy.safety.policy``), only for what a device leaves out (a
