@@ -1,0 +1,19 @@
+# The mapping twin behaving as the older device server (upstream asyncroscopy 06937bd) that ran on the Spectra 300
+# on 2026-11-28. Use it to see that a workflow copes with that server before it runs there.
+#
+#   uv run startup_scripts/run_servers.py --yaml configs/digital_twin_old_server.yaml
+#
+# What was seen there (validate_27nov/live_20261128/MEASUREMENTS.md, and the code at 06937bd):
+# - 61 of 61 saved images (two map runs) recorded no stage position, pixel size or image shift;
+# - set_column_valves("Open") gave no error and the valves stayed closed (n = 1; auto_script.py:400-408 at 06937bd
+#   acts only on "open" and "close" and prints for any other word);
+# - 06937bd has no action_hints attribute (from the code; not observed on the instrument).
+# The physics is digital_twin_mapping.yaml's; this file changes only what the server does.
+extends: digital_twin_mapping.yaml
+
+instrument:
+  description: "Mapping digital twin as the 06937bd device server: no frame metadata, valve words not checked, no action_hints"
+  properties:
+    frame_metadata: false
+    strict_words: false
+    serve_action_hints: false

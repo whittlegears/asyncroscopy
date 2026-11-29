@@ -52,6 +52,7 @@ from asyncroscopy.instruments.common.stop_latch import STOP_DIR_ENV
 os.environ.setdefault(STOP_DIR_ENV, tempfile.mkdtemp(prefix="asyncroscopy-stop-"))  # a test's latch never reaches outputs/stop
 
 from asyncroscopy.testing import prop_path
+from asyncroscopy.calibration import profile as instrument_profile
 
 # Import device classes to test
 from asyncroscopy.instruments.electron_microscope.detectors.camera import CAMERA
@@ -130,6 +131,11 @@ MAPPING_TWIN_PROPERTIES = {
     "contamination_max": 2e-9,
     "time_scale": 0.0,
 }
+
+# The dark level and read noise measured on the Spectra 300 (its profile), for the old-server twin.
+SPECTRA300_DARK = {name: value for name, value in instrument_profile.twin_properties(
+    instrument_profile.load(Path(__file__).resolve().parents[1] / "configs" / "profiles" / "spectra300.yaml"))["instrument"].items()
+    if name in ("detector_offset", "detector_read_noise")}
 
 DRIFT_TWIN_PROPERTIES = {
     **MAPPING_TWIN_PROPERTIES,
@@ -413,6 +419,20 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                         "sample_particle_count": 20,
                         "dose_tracking": True,
                         "time_scale": 0.0,
+                    },
+                },
+                {
+                    # As the 06937bd device server, for tests/twin/test_twin_live_20261128.py.
+                    "name": "asyncroscopy/digitaltwin/oldserver",
+                    "properties": {
+                        "scan_device_address": "asyncroscopy/scan/default",
+                        "acquisition_save_directory": prop_path(data_save_dir),
+                        "ground_truth_directory": prop_path(ground_truth_dir),
+                        "sample_particle_count": 20,
+                        **SPECTRA300_DARK,
+                        "frame_metadata": False,
+                        "strict_words": False,
+                        "serve_action_hints": False,
                     },
                 },
                 {
@@ -1105,6 +1125,11 @@ def afm_mapper_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
 @pytest.fixture(scope="session")
 def afm_twin_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
     return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/afm/default"))
+
+
+@pytest.fixture(scope="session")
+def old_server_twin_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
+    return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/digitaltwin/oldserver"))
 
 
 @pytest.fixture(scope="session")

@@ -1,7 +1,9 @@
 # An instrument profile: see asyncroscopy/calibration/profile.py for the format and how to use it.
 #
-# Nothing here has been measured on the instrument yet (no parameter has a "measured" date): the values are the
-# ones configs/digital_twin_mapping.yaml uses, from a paper, a specification or a guess. The ranges are rough
+# Only detector_offset and detector_read_noise are measured on the instrument (they have a "measured" date and n,
+# the number of measurements). The other values are the ones configs/digital_twin_mapping.yaml uses, from a paper, a
+# specification or a guess. The detector gain is not measured, so the twin's signal against this dark level is not
+# yet the instrument's. The ranges are rough
 # guesses of what S/TEMs span, to be replaced once other instruments have profiles of their own. Run the
 # calibration scripts and the trace logger with --profile configs/profiles/spectra300.yaml to fill it in.
 name: Spectra 300
@@ -20,8 +22,14 @@ parameters:
   drift_random_walk: {device: stage, value: 2.0e-10, range: [0.0, 2.0e-9], unit: m/min, source: placeholder}
   # Beam and detector
   probe_current_pa: {device: instrument, value: 50.0, range: [5.0, 500.0], unit: pA, source: placeholder}
-  detector_read_noise: {device: instrument, value: 0.5, range: [0.0, 5.0], unit: counts, source: placeholder}
+  # Dark level and read noise: three 512 x 512 uint16 HAADF frames with the column valves closed (no electrons on the
+  # detector), 2026-11-28 19:46-19:54, MEASUREMENTS.md of validate_27nov/live_20261128. Frame means 423.2, 422.3,
+  # 421.8; frame std 4.143, 4.224, 4.146. value = mean of the three, sigma = their spread (ddof 1). The offset follows
+  # the HAADF brightness setting, which was not recorded; ADF and BF were not measured. No range: no other instrument.
+  detector_offset: {device: instrument, value: 422.4, sigma: 0.71, unit: counts, n: 3, source: "dark frames, valves closed, live_20261128", measured: "2026-11-28"}
+  detector_read_noise: {device: instrument, value: 4.17, sigma: 0.05, range: [0.0, 5.0], unit: counts, n: 3, source: "dark frames, valves closed, live_20261128", measured: "2026-11-28"}
   detector_gain_drift: {device: instrument, value: 0.1, range: [0.0, 0.3], unit: fraction, source: placeholder}
+  # The dark frame means moved 1.4 counts in 8 minutes (n = 3): the swing is at least 0.7 counts. Too few to set it.
   detector_offset_drift: {device: instrument, value: 2.0, range: [0.0, 10.0], unit: counts, source: placeholder}
   # Scan
   scan_line_jitter_px: {device: instrument, value: 0.3, range: [0.0, 1.0], unit: px, source: placeholder}

@@ -49,8 +49,12 @@ from asyncroscopy.instruments.electron_microscope.twin.render import (
 )
 from asyncroscopy.instruments.electron_microscope.twin.elements import ELEMENTS
 from asyncroscopy.instruments.electron_microscope.twin.specimen import SpecimenContext
+from asyncroscopy.utils.commands import action_hints_attribute
 
 __all__ = ["DEFAULT_ACQUISITION_DIR", "DigitalTwin"]
+
+# What an image records about where it was taken. The 06937bd server saved none of these (2026-11-28, 61 images).
+FRAME_POSITION_KEYS = ("stage_commanded_m", "stage_reported_m", "image_shift_m", "pixel_size_m")
 
 
 def _prop(dtype, default, doc):
@@ -91,6 +95,12 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     # A real session starts with the column valves closed and no measured beam current. With cold_start the twin does
     # too, so a workflow that forgets to open the valves, or to measure the current, fails here as it would there.
     cold_start = _prop(bool, False, "Start as an instrument is found: column valves closed and the beam current not yet measured.")
+    # The older device server (upstream asyncroscopy 06937bd) that ran on the Spectra 300 on 2026-11-28. Each property
+    # is one behaviour seen there; the defaults are the current server. configs/digital_twin_old_server.yaml sets all three.
+    frame_metadata = _prop(bool, True, "Save where each image was taken (stage, image shift, pixel size). False: as 06937bd, none of them.")
+    strict_words = _prop(bool, True, "Refuse a column-valve word other than 'open' or 'close'. False: as 06937bd, accept it and do nothing.")
+    serve_action_hints = _prop(bool, True, "Serve action_hints. False: as 06937bd, none; only the twin's own operator-only commands stay marked.")
+    action_hints = action_hints_attribute(extra=lambda device: device.argument_hints(), served=lambda device, hints: device._served_hints(hints))
     autofocus_residual_m = _prop(float, 1e-9, "Standard deviation (m) of the C1 and of each A1 component the simulated OptiSTEM leaves behind.")
     autofocus_frames = _prop(int, 8, "Frames the simulated OptiSTEM scans (at the SCAN settings); they count in the dose map and the clock.")
     # Optics and detector
@@ -275,9 +285,20 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     # The column: valves, fluorescent screen and the beam current measured on it
     # ------------------------------------------------------------------
     def _set_column_valves(self, state: str) -> None:
-        if str(state).lower() not in ("open", "close"):
-            raise ValueError(f"column valves take 'open' or 'close', got {state!r}")
-        self._column_valves_open = str(state).lower() == "open"
+        # Only the exact words act, as in AutoScriptMicroscope._set_column_valves.
+        if state not in ("open", "close"):
+            if bool(self.strict_words):
+                raise ValueError(f"column valves take 'open' or 'close', got {state!r}; nothing was changed")
+            print(f"Invalid valve state '{state}'. Use 'open' or 'close'.")  # the 06937bd reply: no error, the valves stay
+            return
+        self._column_valves_open = state == "open"
+
+    def _served_hints(self, hints: dict[str, dict]) -> dict[str, dict]:
+        """The action_hints this twin serves. As 06937bd: none, but the twin's operator-only commands (which 06937bd
+        does not have) stay marked, so agents still do not get the truth."""
+        if bool(self.serve_action_hints):
+            return hints
+        return {name: hint for name, hint in hints.items() if hint.get("operator_only") is True}
 
     def _set_screen(self, position: str) -> None:
         position = str(position).lower()
@@ -436,6 +457,8 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
             "sim_time_start_s": record["t_start_s"],
             "axes": "rows=+y, columns=+x",
         }
+        if not bool(self.frame_metadata):
+            attrs = {k: v for k, v in attrs.items() if k not in FRAME_POSITION_KEYS}
         return save_acquisition(
             self,
             self._detector_proxies.get("data"),
