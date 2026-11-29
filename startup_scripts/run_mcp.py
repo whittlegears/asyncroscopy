@@ -63,6 +63,7 @@ SETTINGS = [
     Setting('mcp.data_device_address', required=True, section='Data access', label='DATA device'),
     Setting('mcp.blocked_classes', 'list', [], section='Access control'),
     Setting('mcp.include_only_functions', 'list', [], section='Access control', help='Blank: every non-blocked command.'),
+    Setting('mcp.attribute_tools', 'list', [], section='Access control', help='Class.attribute globs offered as set_/get_ tools. Blank: none.'),
     Setting('mcp.needs_approval', 'yaml', {}, section='Access control', label='Needs approval'),
 ]
 # Lines mcp_server.py prints once tools are registered, or when it cannot start.
@@ -90,6 +91,7 @@ class MCPConfig:
     blocked_classes: list[str]
     needs_approval: dict[str, list[str]]
     include_only_functions: list[str] = field(default_factory=list)
+    attribute_tools: list[str] = field(default_factory=list)  # writable attributes offered as tools (asyncroscopy.mcp.attribute_tools)
     tool_log: str = ''
     endpoint_role: str = 'agent'
     risk: dict[str, str] = field(default_factory=dict)
@@ -195,6 +197,7 @@ def load_config(path: Path) -> Config:
             blocked_classes=values['mcp.blocked_classes'],
             needs_approval={key: [str(name) for name in names] for key, names in needs_approval.items()},
             include_only_functions=values['mcp.include_only_functions'],
+            attribute_tools=values['mcp.attribute_tools'],
             tool_log=values['mcp.tool_log'] or '',
             endpoint_role=str(mcp.get('endpoint_role', 'agent')),
             risk={str(k): str(v) for k, v in ((mcp.get('safety') or {}).get('risk') or {}).items()},
@@ -320,6 +323,8 @@ def build_command(config: Config) -> list[str]:
         command.extend(['--auth-json', config.mcp.auth.to_json()])
     if config.mcp.allowed_hosts:
         command.extend(['--allowed-hosts-json', json.dumps(config.mcp.allowed_hosts)])
+    if config.mcp.attribute_tools:
+        command.extend(['--attribute-tools-json', json.dumps(config.mcp.attribute_tools)])
     return command
 
 

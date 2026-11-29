@@ -45,8 +45,8 @@ class Limits(Middleware):
         self.read_at = time.monotonic()
         for prefix, device in self.server.devices.items():
             hints, _problem = read_hints(device.proxy) if device.proxy is not None else (None, None)
-            if hints is not None:
-                self.hints[prefix] = hints
+            if hints is not None:  # the attribute tools' hints are not in action_hints
+                self.hints[prefix] = {**device.attribute_hints, **hints}
 
     async def on_list_tools(self, context: MiddlewareContext, call_next: CallNext) -> Any:
         tools = await call_next(context)

@@ -29,6 +29,8 @@ mcp:
   # Optional Tango command allowlist. Leave empty to include every command. Entries may be "command" or "Class.command".
   # list_devices, list_data and view_data are always included.
   include_only_functions: []
+  # Writable attributes offered as set_ and get_ tools, as Class.attribute globs; as in configs/mcp.yaml.
+  attribute_tools: [EELS.exposure_time, EELS.number_of_frames]
   # Optional JSONL log of tool calls. Empty disables it.
   tool_log: ""
   # Operator endpoint: bound to 127.0.0.1 so only this machine (the GUI) reaches

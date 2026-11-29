@@ -40,6 +40,9 @@ mcp:
   permissions_file: outputs/permissions/permissions.json
   approval_ttl_s: 600
   include_only_functions: []
+  # Writable attributes offered as set_<attribute> and get_<attribute> tools, as Class.attribute globs. A direct write
+  # skips the checks of a device's own commands, so name each one. The EELS device keeps its exposure only as attributes.
+  attribute_tools: [EELS.exposure_time, EELS.number_of_frames]
   tool_log: ""
   # The other endpoints of this stack, as endpoint_info reports them; leave one out when it does not run. With analysis
   # (pytemlib_mcp.analysis_server: stitching, scoring) on the MCP host, wait_for_job also waits on assemble_map and

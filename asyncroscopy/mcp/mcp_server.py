@@ -36,6 +36,7 @@ from asyncroscopy.core.names import CALLER_HEADER, ENVELOPE_VERBS, RUN_HEADER, T
 from asyncroscopy.core.net import bind_host, is_remote_host
 from asyncroscopy.data.data_reader import numpy_to_python
 from asyncroscopy.mcp import endpoint_auth, host_guard, local_docs
+from asyncroscopy.mcp.attribute_tools import attribute_tools
 from asyncroscopy.mcp.components import data_tools, discovery, estop, jobs, memory_tools, permissions, reference_tools, skills_tools, trace_tools, turns
 from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk
 from asyncroscopy.mcp.limits import Limits
@@ -119,6 +120,7 @@ class MCPServer:
         agent_profile: str | None = None,
         permissions_file: str | None = None,
         approval_ttl_s: float = default_approval_ttl_s,
+        attribute_tools: list[str] | None = None,
     ) -> None:
         """
         Args:
@@ -155,6 +157,8 @@ class MCPServer:
                 (``asyncroscopy.safety.permissions``). None: ``$ASYNCROSCOPY_PERMISSIONS_FILE``, else
                 outputs/permissions/permissions.json.
             approval_ttl_s: How long a held call waits for a person, and an approval waits for its call.
+            attribute_tools: "Class.attribute" or attribute globs: the writable attributes offered as set_ and get_ tools
+                (``asyncroscopy.mcp.attribute_tools``). None or empty: none.
         """
         if endpoint_role not in ENDPOINT_ROLES:
             raise ValueError(f"endpoint_role must be one of {ENDPOINT_ROLES}, got {endpoint_role!r}")
@@ -183,6 +187,9 @@ class MCPServer:
         self.include_only_functions = check_command_entries({"*": list(include_only_functions or [])}, "include_only_functions")["*"]
         if any(e.startswith("@") for e in self.include_only_functions):
             raise ValueError("include_only_functions lists commands by name or Class.command glob; selectors such as @acts belong in needs_approval")
+        self.attribute_tools = check_command_entries({"*": list(attribute_tools or [])}, "attribute_tools")["*"]
+        if any(e.startswith("@") for e in self.attribute_tools):
+            raise ValueError("attribute_tools lists attributes by name or Class.attribute glob, not selectors")
         self.verbose = verbose
         self.endpoint_role = endpoint_role
         self.tool_log = ToolCallLog(tool_log_path) if tool_log_path else None
@@ -343,6 +350,12 @@ class MCPServer:
                     continue
                 tools.setdefault(prefix, {})[command_name] = (func, cmd)
                 device.in_types[command_name] = getattr(cmd, "in_type", None)
+            # A device whose action_hints cannot be read offers no attribute tools either.
+            for command_name, func, cmd, hint in (attribute_tools(dev, dev_class, self.attribute_tools, set(names)) if hints is not None else []):
+                device.attribute_hints[command_name] = device.hints[command_name] = hint
+                if self._offers_command(prefix, dev_class, command_name, device.hints):
+                    tools.setdefault(prefix, {})[command_name] = (func, cmd)
+                    device.in_types[command_name] = cmd.in_type
         return tools
 
     def _open_devices(self) -> list[tuple[str, DeviceProxy, str]]:
@@ -744,6 +757,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--permissions-file", default="", help="People's permission settings, shared by the stack's endpoints; empty: $ASYNCROSCOPY_PERMISSIONS_FILE, else outputs/permissions/permissions.json.")
     parser.add_argument("--approval-ttl-s", type=float, default=default_approval_ttl_s, help="How long a held call waits for a person.")
     parser.add_argument("--include-only-functions-json", default="[]")
+    parser.add_argument("--attribute-tools-json", default="[]", help='["Class.attribute" glob, ...]: writable attributes offered as set_ and get_ tools.')
     parser.add_argument("--data-device-address", required=True)
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--tool-log", default="", help="JSONL file for per-call tool logging; off when empty.")
@@ -844,6 +858,7 @@ def main(argv: list[str] | None = None) -> int:
         auth=auth, clock_device=args.clock_device or None, trace_follow=json.loads(args.trace_follow_json) or None,
         auto_routine=json.loads(args.auto_routine_json) if args.auto_routine_json else None, agent_profile=args.agent_profile or None,
         permissions_file=args.permissions_file or None, approval_ttl_s=args.approval_ttl_s,
+        attribute_tools=json.loads(args.attribute_tools_json),
     )
     if args.transport == "streamable-http":
         print(f"Starting {args.name} at http://{args.http_host}:{args.http_port}/mcp for Tango DB {args.tango_host}:{args.tango_port}", flush=True)

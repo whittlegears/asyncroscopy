@@ -98,6 +98,7 @@ STEP_YAML = Path(__file__).resolve().parent / "data" / "step_twin.yaml"
 
 
 from tests.agents.test_agent import setup_llm_stubs
+from tests.fake_gatan import EELS as LegacyEELS, SpectrumStore, serve_fake_gatan
 # Stub out heavy LangChain/Ollama dependencies so the agent swarm imports without them
 setup_llm_stubs()
 
@@ -225,7 +226,15 @@ def job_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="session")
-def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Iterator[MultiDeviceTestContext]:
+def fake_gatan():
+    """The stand-in Gatan EELS server on 127.0.0.1, as (FakeGatan, port); the shared context's EELS device talks to it."""
+    daemon, gatan, port = serve_fake_gatan()
+    yield gatan, port
+    daemon.shutdown()
+
+
+@pytest.fixture(scope="session")
+def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path, fake_gatan, tmp_path_factory) -> Iterator[MultiDeviceTestContext]:
     """
     One Tango device server hosting SCAN + STEMMicroscope together.
 
@@ -259,6 +268,11 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                 }
             ],
         },
+        # The EELS device as the Spectra 300 runs it (upstream 06937bd), over the stand-in Gatan server.
+        {"class": LegacyEELS, "devices": [{"name": "lab/spectrometer/legacy", "properties": {
+            "hardware_host": "127.0.0.1", "hardware_port": fake_gatan[1], "data_device_address": "lab/store/legacy"}}]},
+        {"class": SpectrumStore, "devices": [{"name": "lab/store/legacy", "properties": {
+            "store_path": prop_path(tmp_path_factory.mktemp("spectra"))}}]},
         {
             "class": CAMERA,
             "devices": [

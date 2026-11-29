@@ -142,7 +142,10 @@ class EELSBase(Device):
 
     @command(dtype_out=str, risk="high", role="acquire.spectrum")
     def acquire_eels_spectrum(self) -> str:
-        """Acquire a spectrum and return its DATA/Tiled key or local path. Refused while stop holds the detector."""
+        """Acquire one spectrum at this device's exposure_time and number_of_frames, and return its DATA/Tiled key or
+        local path. The Gatan filter must be in spectroscopy mode: initialize_eels sets it.
+
+        Refused while stop holds the detector."""
         if getattr(self, "_stop_reason", ""):
             raise stop_latch.StopLatched(f"acquire_eels_spectrum refused: this detector was stopped ({self._stop_reason}); call clear_stop when it is safe to go on")
         return self._acquire_eels_spectrum()
