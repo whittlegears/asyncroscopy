@@ -6,10 +6,12 @@
   the permission gate and the job limits answer with a reply, schema ranges refuse before the tool runs, and a
   device error with another reason (a lock, a busy state, a range check) is not in the set.
 - MCP resources: ``capabilities://roles`` lists the roles served here, and ``capabilities://<role>`` gives each tool
-  with that role (its device, purpose, arguments, and whether it acts or only observes), from the action space
-  catalog (``action_space.action_of``). Nothing is read from a device to build them.
+  with that role (its device, purpose, arguments, and whether it acts or only observes). The bridge only relays
+  them: each device publishes its capabilities in its ``action_hints`` (``utils.commands.capabilities``), read
+  once at discovery. Nothing more is read from a device to build them.
 
-The role is the declared one, else the rules' (``action_roles.role_for``), so a device without declarations is in too.
+A device that publishes none (an older device server) is still in: the rules give its roles (``action_roles.role_for``)
+and the tool schema its arguments, and each such entry says so in ``source`` (``INFERRED``). Refusals use the same roles.
 """
 
 from __future__ import annotations
@@ -31,6 +33,11 @@ MAX_ALTERNATIVES = 5  # a refusal names at most this many tools; the role's reso
 SCHEME = "capabilities"
 LISTING_URI = f"{SCHEME}://roles"
 UNPLACED_ROLE = "other"  # the rules' role for a tool they do not place; its tools have nothing in common
+# Where an entry's role came from: the device's own action_hints, the bridge's rules (an older device publishes none),
+# or the bridge itself (its native tools).
+PUBLISHED = "published by the device"
+INFERRED = "inferred by the bridge, not published by the device"
+BRIDGE_TOOL = "a tool of the bridge itself"
 
 
 def wrong_tool(exc: Exception | None) -> bool:
@@ -76,9 +83,17 @@ class Capabilities:
             raise ResourceError(f"{role!r} is not a role; read {LISTING_URI} for the roles here")
         from asyncroscopy.mcp.action_space import action_of
 
-        keep = ("tool", "device", "purpose", "effect", "risk", "args")
-        actions = (action_of(self.server, n) for n in self.reachable() if self.server.descriptors[n].action_role == role)
-        tools = [{k: a[k] for k in keep} for a in actions if a is not None]
+        tools = []
+        for name in self.reachable():
+            tool = self.server.descriptors[name]
+            action = action_of(self.server, name) if tool.action_role == role else None
+            if action is None:
+                continue
+            device = self.server.devices.get(tool.device or "")
+            published = device.hints.get(tool.command or "", {}) if device is not None else {}
+            tools.append({"tool": name, "device": tool.device, "purpose": published.get("doc") or action["purpose"],
+                          "effect": published.get("effect") or action["effect"], "risk": action["risk"], "args": action["args"],
+                          "source": BRIDGE_TOOL if tool.native else PUBLISHED if published.get("role") else INFERRED})
         return {"role": role, "description": ROLES[role], "tools": tools}
 
     def listing(self) -> dict[str, Any]:

@@ -1,5 +1,7 @@
 """Tools by role on the server side (asyncroscopy.mcp.components.capabilities): a wrong-tool refusal names the other
-tools with its role, a guard's refusal names none, and capabilities://<role> resources list them. Made-up devices, no Tango."""
+tools with its role, a guard's refusal names none, and capabilities://<role> resources relay what each device publishes
+in its action_hints (asyncroscopy.utils.commands.capabilities), or what the bridge infers for a device that publishes
+none. Made-up devices; the bridge runs without a Tango database."""
 
 from __future__ import annotations
 
@@ -10,15 +12,38 @@ import pytest
 import tango
 from fastmcp import Client
 
+from tango.server import Device
+from tango.server import command as tango_command
+
 from asyncroscopy.core.names import PYTHON_ERROR_REASON
+from asyncroscopy.mcp.action_roles import role_for
 from asyncroscopy.mcp.components import capabilities
 from asyncroscopy.mcp.mcp_server import MCPServer
+from asyncroscopy.utils.commands import action_hints_attribute, command, published_hints
 
 STRING, VOID = tango.CmdArgType.DevString, tango.CmdArgType.DevVoid
 
 
-def info(in_type):
-    return type("CommandInfo", (), {"in_type": in_type, "out_type": STRING, "in_type_desc": "", "out_type_desc": ""})()
+def info(in_type, in_desc=""):
+    return type("CommandInfo", (), {"in_type": in_type, "out_type": STRING, "in_type_desc": in_desc, "out_type_desc": ""})()
+
+
+class Lumen(Device):
+    """A made-up device of this repo's kind: it publishes its capabilities in action_hints."""
+
+    action_hints = action_hints_attribute()
+
+    @command(dtype_in=str, dtype_out=str, doc_in="Grating name.", risk="high", role="acquire.spectrum")
+    def capture_trace(self, grating: str) -> str:
+        """Record one emission trace and return its data key."""
+
+    @command(dtype_out=str, risk="low", role="setting.read")
+    def read_grating(self) -> str:
+        """Return the grating in the beam."""
+
+    @tango_command(dtype_in=float)
+    def tune(self, value: float) -> None:
+        pass
 
 
 def failed(*errors: tuple[str, str]) -> tango.DevFailed:
@@ -36,10 +61,13 @@ def raises(exc):
     return command
 
 
-# Like an older server (no action_hints): the scope's acquire_spectrum fails with a Python error for a detector it has
-# no device for, and EELS is its own device. Their roles come from the rules alone.
-OLD_SERVER = failed((PYTHON_ERROR_REASON, "AttributeError: 'NoneType' object has no attribute 'exposure_time'\n"),
-                    ("PyDs_UnexpectedFailure", "Cannot execute command"), ("API_CommandFailed", "Failed to execute command_inout"))
+# Like the older device servers on the microscope PC (no action_hints): the scope refuses a detector it has no device
+# for, and the loss spectrometer is its own device. Their roles come from the rules alone.
+OLD_SERVER = failed(("UnknownDetector", "No spectrum detector named 'eels'. Configured detector devices: ['eds', 'scan']."),
+                    ("API_CommandFailed", "Failed to execute command_inout"))
+# An even older server has no reason for it: Python's error for the missing detector proxy (as PyTango reports it).
+OLDEST_SERVER = failed((PYTHON_ERROR_REASON, "AttributeError: 'NoneType' object has no attribute 'exposure_time'\n"),
+                       ("PyDs_UnexpectedFailure", "Cannot execute command"), ("API_CommandFailed", "Failed to execute command_inout"))
 
 
 def devices(server):
@@ -49,8 +77,8 @@ def devices(server):
                                       "set_fov": (raises(failed((PYTHON_ERROR_REASON, "ValueError: fov above the maximum"))), info(STRING)),
                                       "move_stage": (raises(failed(("InstrumentHeld", "another run holds the stage"))), info(STRING))}),
         "Loss": ("LossSpectrometer", {}, {"acquire_loss_spectrum": (lambda: "loss.h5", info(VOID))}),
-        "Lumen": ("Lumen", {"capture_trace": {"role": "acquire.spectrum", "risk": "high"}},
-                  {"capture_trace": (raises(failed(("UnknownDetector", "no detector 'uv' here"))), info(STRING))}),
+        "Lumen": ("Lumen", published_hints(Lumen), {"capture_trace": (raises(failed(("UnknownDetector", "no grating 'uv' here"))),
+                                                                       info(STRING, Lumen.capture_trace.__tango_command__[1][0][1]))}),
         "Optic": ("Optic", {}, {"set_fov": (lambda arg: "ok", info(STRING)), "move_stage": (lambda arg: "ok", info(STRING))}),
     }
 
@@ -100,7 +128,7 @@ def test_the_old_servers_refusal_names_the_eels_tool_and_the_declared_one(serve)
     result = call(server, "OldScope_acquire_spectrum", {arg: "eels"})
     assert result.is_error
     message = text(result)
-    assert "AttributeError" in message  # the device's own error stays first
+    assert "Configured detector devices" in message  # the device's own error stays first
     assert message.endswith("Other acquire.spectrum tools here: Loss_acquire_loss_spectrum (Loss), Lumen_capture_trace (Lumen)")
     # A declared reason qualifies too, and the failed tool is never in its own list.
     declared = text(call(server, "Lumen_capture_trace", {next(iter(server.registered["Lumen_capture_trace"].parameters["properties"])): "uv"}))
@@ -162,3 +190,33 @@ def test_an_unknown_role_is_refused_in_words(serve):
 
     with pytest.raises(Exception, match="not a role"):
         asyncio.run(read())
+
+
+def test_the_oldest_servers_python_error_qualifies_and_a_range_check_does_not():
+    assert capabilities.wrong_tool(OLDEST_SERVER) and capabilities.wrong_tool(OLD_SERVER)
+    assert not capabilities.wrong_tool(failed((PYTHON_ERROR_REASON, "ValueError: fov above the maximum")))
+    assert not capabilities.wrong_tool(RuntimeError("UnknownDetector"))
+
+
+def test_a_device_publishes_its_capabilities_in_its_action_hints():
+    hints = published_hints(Lumen)
+    assert hints["capture_trace"] == {"doc": "Record one emission trace and return its data key.", "risk": "high", "role": "acquire.spectrum",
+                                      "effect": "act", "args": [{"name": "grating", "type": "string", "doc": "Grating name."}]}
+    assert hints["read_grating"]["effect"] == "observe" and "args" not in hints["read_grating"]
+    # A plain Tango command declares nothing: its argument is published (PyTango's placeholder docs are not), its role
+    # and effect are left to the bridge.
+    assert hints["tune"] == {"args": [{"name": "value", "type": "number"}]}
+
+
+def test_the_declared_role_wins_and_inferred_entries_say_so(serve):
+    server = serve()
+    assert role_for("Lumen", "capture_trace") == "other"  # the rules alone would not place it
+    tool = server.descriptors["Lumen_capture_trace"]
+    assert (tool.action_role, tool.role_source) == ("acquire.spectrum", "annotation")
+    (_listed, _templates, (spectrum,)) = asyncio.run(_resources(server, "capabilities://acquire.spectrum"))
+    tools = {t["tool"]: t for t in spectrum["tools"]}
+    assert tools["Lumen_capture_trace"]["source"] == capabilities.PUBLISHED
+    assert tools["Lumen_capture_trace"]["purpose"] == "Record one emission trace and return its data key."
+    assert [a["name"] for a in tools["Lumen_capture_trace"]["args"]] == ["grating"]
+    for name in ("OldScope_acquire_spectrum", "Loss_acquire_loss_spectrum"):
+        assert tools[name]["source"] == capabilities.INFERRED == "inferred by the bridge, not published by the device"

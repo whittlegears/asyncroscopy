@@ -40,6 +40,8 @@ from asyncroscopy.mcp.components import capabilities, data_tools, discovery, est
 from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk
 from asyncroscopy.mcp.limits import Limits
 from asyncroscopy.mcp.interceptors import Call, Interceptor, run_call
+from asyncroscopy.utils.commands import param_name as command_param_name
+from asyncroscopy.utils.commands import placeholder_doc as _placeholder_doc
 from asyncroscopy.safety.permissions import default_approval_ttl_s
 from asyncroscopy.safety.policy import (check_command_entries, check_overrides, hard_blocked, is_envelope_device, is_probe_device, is_read_only,
                                          is_stem_device, names_command, operator_only)
@@ -56,18 +58,6 @@ JOB_LIMITS = ("max_duration_s", "max_dose_e_per_a2")
 def _without_param_name(desc: str) -> str:
     """A parameter's description without its ":param name:" prefix, which only names it."""
     return re.sub(r"^(?::param|@param)\s+\w+:\s*", "", desc.strip())
-
-
-def _placeholder_doc(text: str) -> bool:
-    """True for the text PyTango fills in when a command has no doc_in/doc_out.
-
-    Such text must never lead a tool description: models read the first line to
-    pick a tool. Use asyncroscopy.utils.commands.command to carry the docstring.
-    """
-    # A plain tango.server.command gives a param line that says not documented and then a type line.
-    t = re.sub(r"^(?::param|@param)\s+\w+:\s*", "", text.strip())
-    t = "\n".join(line for line in t.splitlines() if not line.strip().startswith(":type")).strip().lower()
-    return t in ("", "uninitialised", "uninitialized", "none", "(not documented)") or t.startswith((":return: (not documented)", "no input parameter", "no output parameter"))
 
 
 @dataclass
@@ -518,8 +508,7 @@ class MCPServer:
         doc = self._tool_doc(prefix, command_name, cmd_info, local_summary)
 
         # The name of the parameter comes from the param line of the description. Without one it is arg.
-        match = re.search(r"(?::param|@param)\s+(\w+):", in_desc or "")
-        param_name = match.group(1) if match else "arg"
+        param_name = command_param_name(in_desc)
         if in_desc and not _placeholder_doc(in_desc):
             clean_desc = _without_param_name(in_desc.replace("\n", " "))
             arg_type = Annotated[py_type, Field(description=clean_desc)]

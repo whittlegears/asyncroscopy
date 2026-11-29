@@ -41,13 +41,14 @@ from __future__ import annotations
 import functools
 import inspect
 import json
+import re
 from typing import Any, Callable
 
 from tango import DispLevel
 from tango.server import attribute
 from tango.server import command as tango_command
 
-from asyncroscopy.core.names import ACTION_HINTS, check_role
+from asyncroscopy.core.names import ACTION_HINTS, READ_ROLES, check_role
 from asyncroscopy.data.record import acting
 
 DECLARED = "__asyncroscopy_declares__"
@@ -118,14 +119,75 @@ def declared_hints(device_class: type) -> dict[str, dict[str, Any]]:
     return found
 
 
+def param_name(doc_in: str | None) -> str:
+    """The argument name a command's ``doc_in`` gives (":param <name>:"), else "arg". The MCP server names the tool's argument the same way."""
+    match = re.search(r"(?::param|@param)\s+(\w+):", doc_in or "")
+    return match.group(1) if match else "arg"
+
+
+def placeholder_doc(text: str) -> bool:
+    """True for the text PyTango fills in when a command has no doc_in/doc_out.
+
+    Such text must never lead a tool description: models read the first line to
+    pick a tool. Use asyncroscopy.utils.commands.command to carry the docstring.
+    """
+    # A plain tango.server.command gives a param line that says not documented and then a type line.
+    t = re.sub(r"^(?::param|@param)\s+\w+:\s*", "", text.strip())
+    t = "\n".join(line for line in t.splitlines() if not line.strip().startswith(":type")).strip().lower()
+    return t in ("", "uninitialised", "uninitialized", "none", "(not documented)") or t.startswith((":return: (not documented)", "no input parameter", "no output parameter"))
+
+
+def _json_type(dtype: Any) -> dict[str, str]:
+    """{"type", "items"} of a Tango command type ("DevVarFloatArray" -> array of number); {} for one with no JSON match."""
+    name = getattr(dtype, "name", str(dtype))
+    array = name.startswith("DevVar") and name.endswith("Array")
+    element = name[len("DevVar"):-len("Array")] if array else name[len("Dev"):]
+    kind = {"String": "string", "Boolean": "boolean", "Float": "number", "Double": "number"}.get(element)
+    if kind is None and element.lstrip("U") in ("Short", "Long", "Long64", "Char"):
+        kind = "integer"
+    if kind is None:
+        return {}
+    return {"type": "array", "items": kind} if array else {"type": kind}
+
+
+def capabilities(device_class: type) -> dict[str, dict[str, Any]]:
+    """{command: {doc, args, effect}} of every Tango command of ``device_class``, from what Tango holds for it (doc_in,
+    doc_out, dtype_in) and its declarations. ``effect`` ("act" or "observe") only when it declares a role."""
+    found: dict[str, dict[str, Any]] = {}
+    declared = declared_hints(device_class)
+    for klass in reversed(device_class.__mro__):
+        for value in vars(klass).values():
+            spec = getattr(value, "__tango_command__", None)
+            if spec is None:
+                continue
+            name, ((dtype_in, doc_in), (_dtype_out, doc_out), _options) = spec
+            entry: dict[str, Any] = {} if placeholder_doc(str(doc_out or "")) else {"doc": str(doc_out)}
+            if getattr(dtype_in, "name", "") != "DevVoid":
+                doc = "" if placeholder_doc(str(doc_in or "")) else re.sub(r"^(?::param|@param)\s+\w+:\s*", "", str(doc_in)).strip()
+                entry["args"] = [{"name": param_name(doc_in), **_json_type(dtype_in), **({"doc": doc} if doc else {})}]
+            role = declared.get(name, {}).get("role")
+            if role:
+                entry["effect"] = "observe" if role in READ_ROLES and declared[name].get("risk") != "high" else "act"
+            found[name] = entry
+    return found
+
+
+def published_hints(device_class: type, extra: dict[str, dict] | None = None) -> dict[str, dict[str, Any]]:
+    """What ``action_hints`` serves for ``device_class``: capabilities, then declarations, then ``extra`` over both."""
+    hints = capabilities(device_class)
+    for layer in (declared_hints(device_class), extra or {}):
+        for command_name, hint in layer.items():
+            hints[command_name] = {**hints.get(command_name, {}), **hint}
+    return hints
+
+
 def action_hints_attribute(extra: Callable[[Any], dict[str, dict]] | None = None) -> Any:
-    """A read-only Tango attribute named ``action_hints`` serving what the device's commands declare, as JSON
-    {command: {...}}. ``extra(device)`` adds hints the device works out itself (units, ranges, roles)."""
+    """A read-only Tango attribute named ``action_hints`` serving, as JSON {command: {...}}, each command's
+    capabilities (``capabilities``: description, arguments, effect) and declarations (risk, role, stop).
+    ``extra(device)`` adds hints the device works out itself (units, ranges, roles); its ``args`` replace the plain ones."""
 
     def read(device: Any) -> str:
-        hints = declared_hints(type(device))
-        for command_name, hint in (extra(device) if extra is not None else {}).items():
-            hints[command_name] = {**hints.get(command_name, {}), **hint}
-        return json.dumps(hints)
+        return json.dumps(published_hints(type(device), extra(device) if extra is not None else None))
 
-    return attribute(fget=read, name=ACTION_HINTS, dtype=str, doc="What this device's commands are (risk, role, stop), for the MCP server.")
+    return attribute(fget=read, name=ACTION_HINTS, dtype=str,
+                     doc="What this device's commands are and do (risk, role, stop, effect, arguments, description), for the MCP server.")
