@@ -36,6 +36,13 @@ mcp:
   # (list_pending_approvals, approve_call, deny_call) and sets permissions (get_permissions, set_permission,
   # set_group_permission) in the same permissions_file as configs/mcp_dt.yaml. Run it from the same directory.
   endpoint_role: operator
+  # The other endpoints of this stack, as endpoint_info reports them, so an app connected here finds the analysis
+  # server that holds the images and maps, and the agent server that runs workflows. Leave one out when it does not run.
+  urls:
+    agent_server: http://127.0.0.1:8002/mcp
+    workflow_operator: http://127.0.0.1:8004/mcp
+    tiled: http://127.0.0.1:9091
+    analysis: http://127.0.0.1:8003/mcp
   safety:
     # Optional {"Class.command" or tool-name ("Class_command") glob: low|high}, first match wins, checked before the defaults in
     # asyncroscopy/safety/policy.py. Unknown commands are high risk.
