@@ -154,7 +154,8 @@ class Analysis:
         self.shared, self.run, self.stitch_s = shared, run, stitch_s
 
     async def list_tools(self):
-        return [SimpleNamespace(name=name) for name in ("collect_map_run", "assemble_map", "analysis_job_status", "analysis_job_results")]
+        return [SimpleNamespace(name=name) for name in ("collect_map_run", "assemble_map", "analysis_job_status", "analysis_job_results",
+                                                        "map_info", "read_map_block")]
 
     async def call(self, name, arguments=None):
         self.shared["log"].append((self.run, name))
@@ -162,8 +163,10 @@ class Analysis:
             await asyncio.sleep(self.stitch_s)
         reply = {"collect_map_run": {"run": "map_abc", "tiles": 4}, "assemble_map": {"job_id": "j1", "state": "running"},
                  "analysis_job_status": {"job_id": "j1", "state": "done"},
-                 "analysis_job_results": {"result_keys": {"map": "map_abc_map_v1"}, "summary": {"tiles": 4}}}[name]
-        return SimpleNamespace(is_error=False, structured_content=None, content=[SimpleNamespace(text=json.dumps(reply))])
+                 "analysis_job_results": {"result_keys": {"map": "map_abc_map_v1"}, "summary": {"tiles": 4}},
+                 "map_info": {"pyramid": [{"level": 0, "shape": [1, 1], "dtype": "<u2", "chunks": [[1], [1]]}]},
+                 "read_map_block": {"shape": [1, 1], "dtype": "<u2", "data": "AAA="}}[name]
+        return SimpleNamespace(is_error=False, structured_content=reply, content=[SimpleNamespace(text=json.dumps(reply))])
 
 
 def instrument_state() -> dict:

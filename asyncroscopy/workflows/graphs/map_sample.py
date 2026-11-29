@@ -5,14 +5,15 @@
                +--(otherwise)--> tile
 
     tile -> eds -> eels --(tile.remaining > 0)--> tile                     one level, a batch of tiles at a time
-                     +--(otherwise)--> run -> stitch -> maps
+                     +--(otherwise)--> run -> stitch -> save -> maps
     maps --(tile.left > 0)--> tile                                         the next, finer level
        +--(otherwise)--> home -> END
 
 Level 0 covers ``size_m`` at ``fov_m``. Each deeper level covers the same square at a field of view ``zoom``
-times smaller, and every level is stitched into its own map. Within a level the stage moves between groups of
-tiles and the tiles in a group are reached by image shift. Each tile is checked against the one before it,
-and a tile that does not fit gets a bridging image.
+times smaller, and every level is stitched into its own map and saved as a file in the run's folder. Within a
+level the stage moves between groups of tiles and the tiles in a group are reached by image shift. Each tile is
+checked against the one before it, and a tile that does not fit gets a bridging image. A tile with no signal
+(only detector noise) stops the map.
 
 The inner loop is ``tile -> eds -> eels``. ``tile`` takes up to ``batch`` tiles a visit and stops early at a
 tile due for spectra, where ``eds`` and ``eels`` each take a spectrum if switched on. To do more at those
@@ -27,7 +28,8 @@ from __future__ import annotations
 from langgraph.graph import END, START, StateGraph
 
 from ..graph import Steps, Workflow, WorkflowState
-from ..survey_blocks import MAX_SPECTRA_POINTS, MAX_SURVEY_TILES
+from ..shipped_blocks import EXPOSE_INPUTS
+from ..survey_blocks import MAX_SPECTRA_POINTS, MAX_SURVEY_TILES, TOLERANCE_INPUT
 
 # Cap on visits of the tile node over the whole run. With batch 1 every tile is a visit, and every spectra stop and
 # every level adds one more, so any plan plan_survey accepts fits under it.
@@ -60,6 +62,8 @@ INPUTS = {
                       "doc": "The farthest from its zero the stage may be sent on x or y, metres. A plan that needs more is refused before anything moves."},
     "stage_sigma_m": {"type": "number", "default": 0, "min": 0, "max": 5.0e-6,
                       "doc": "1-sigma error of the stage's reported position, metres; bounds the stitch's overlap search. 0: 5 % of the field of view."},
+    "tolerance": TOLERANCE_INPUT,
+    **EXPOSE_INPUTS,
 }
 
 
@@ -92,6 +96,9 @@ def build(use: Steps) -> StateGraph:
         retries="{inputs.retries}",
         spectra_every="{inputs.spectra_every}",
         max_shift_m="{inputs.max_shift_m}",
+        tolerance="{inputs.tolerance}",
+        blank_between_images="{inputs.blank_between_images}",
+        dark_std="{inputs.dark_std}",
     ))
     graph.add_node("eds", use.block(
         "spectrum_here",
@@ -125,6 +132,7 @@ def build(use: Steps) -> StateGraph:
         plan={"workflow": "map_sample", "level": "{tile.level}", "size_m": "{inputs.size_m}", "fov_m": "{tile.fov_m}", "overlap": "{inputs.overlap}"},
     ))
     graph.add_node("stitch", use.block("stitch_map", run="{run.run}", stage_sigma_m="{inputs.stage_sigma_m}"))
+    graph.add_node("save", use.block("save_map", map="{stitch.map}"))
     graph.add_node("maps", use.block("keep", value="{stitch.map}"))
     graph.add_node("home", use.block(
         "return_home",
@@ -145,7 +153,8 @@ def build(use: Steps) -> StateGraph:
     graph.add_conditional_edges("eels", use.when("tile.remaining > 0", then="tile", otherwise="run", max_visits=VISITS))
     # stitch the level, then go on to the next level or home
     graph.add_edge("run", "stitch")
-    graph.add_edge("stitch", "maps")
+    graph.add_edge("stitch", "save")
+    graph.add_edge("save", "maps")
     graph.add_conditional_edges("maps", use.when("tile.left > 0", then="tile", otherwise="home", max_visits=VISITS))
     graph.add_edge("home", END)
     return graph

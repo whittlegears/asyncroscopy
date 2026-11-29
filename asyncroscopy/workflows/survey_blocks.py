@@ -18,8 +18,15 @@ from typing import NamedTuple
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
 
 from .blocks import Block, BlockContext, BlockFailed, register_block
-from .shipped_blocks import DEFAULT_MAX_SHIFT_M, _expose, _numbers, _put_back
+from .shipped_blocks import DEFAULT_MAX_SHIFT_M, EXPOSE_INPUTS, _expose, _numbers, _put_back
 
+# How far from where it should be, as a share of the field of view, the live check looks for a tile's overlap. On the
+# Spectra 300 on 2026-11-28 an image-shift 4 by 4 map at a 100 nm field had stitch residuals of 8.6 % of the field at
+# the median (43.9 of 512 px) and 22 % at the 95th percentile (111.8 px) (MEASUREMENTS.md of that day). 0.2 is twice
+# the median. match_tiles also limits the search to 0.6 of the overlap.
+MATCH_TOLERANCE = 0.2
+TOLERANCE_INPUT = {"type": "number", "default": MATCH_TOLERANCE, "min": 0.01, "max": 0.6,
+                   "doc": "How far from where it should be the live check looks for a tile's overlap, as a share of the field of view."}
 MAX_SURVEY_TILES = 20000
 MAX_SPECTRA_POINTS = 500  # each point adds several checkpoints of the whole run
 NEIGHBOUR_REACH = 0.9  # tiles closer than this share of a field of view on both axes overlap enough to compare
@@ -164,7 +171,8 @@ class _Visit:
 
     async def fits(self, shot: _Shot, other: _Shot) -> bool:
         offset = [shot.at[0] - other.at[0], shot.at[1] - other.at[1]]
-        reply = await self.ctx.analyse("match_tiles", {"image": shot.key, "neighbour": other.key, "offset_xy_m": offset, "fov_m": self.fov})
+        reply = await self.ctx.analyse("match_tiles", {"image": shot.key, "neighbour": other.key, "offset_xy_m": offset, "fov_m": self.fov,
+                                                       "search_m": float(self.args["tolerance"]) * self.fov})
         if not isinstance(reply, dict) or "matched" not in reply:
             raise BlockFailed(f"match_tiles gave no answer for {shot.key}: {str(reply)[:300]}")
         return bool(reply["matched"])
@@ -288,12 +296,15 @@ register_block(Block(
         "retries": {"type": "integer", "default": 1, "doc": "Bridging images to try for a tile that does not fit; each is closer to the last tile than the one before."},
         "spectra_every": {"type": "integer", "default": 0, "doc": "End the visit after every this many tiles with measure 1, so the next nodes take spectra there. 0: never."},
         "max_shift_m": {"type": "number", "default": DEFAULT_MAX_SHIFT_M, "doc": "The largest image shift per axis, metres (plan_survey's)."},
+        "tolerance": TOLERANCE_INPUT,
+        **EXPOSE_INPUTS,
     },
     outputs={"level": "integer", "index": "integer", "remaining": "integer", "left": "integer", "measure": "integer", "keys": "list",
              "stage_xy_m": "list", "fov_m": "number", "last_key": "string", "shift_m": "list", "taken": "integer", "matched": "integer",
              "unmatched": "integer", "unchecked": "integer", "extra": "integer"},
     tools=("*_set_fov", "*_move_stage", "*_get_stage", "*_set_image_shift", "*_get_image_shift", "*_unblank_beam", "*_acquire_scanned_image",
            "*_blank_beam"),
+    conditional_tools=("view_data",),  # only with a dark-frame std (_check_signal)
     analysis_tools=("match_tiles",),
     always=("*_blank_beam",),
     acts=True,

@@ -172,11 +172,14 @@ class BlockContext:
     def __init__(
         self, instrument: McpServer, analysis: McpServer | None = None, *, stop_file: Path | None = None,
         max_tool_calls: int | None = None, deadline: float | None = None,
-        on_ask: Callable[[dict], Any] | None = None, on_hold: Callable[[dict], Any] | None = None,
+        on_ask: Callable[[dict], Any] | None = None, on_hold: Callable[[dict], Any] | None = None, out_dir: Path | None = None,
     ) -> None:
         self.instrument, self.analysis = instrument, analysis
         self.stop_file, self.max_tool_calls, self.deadline, self.on_ask = stop_file, max_tool_calls, deadline, on_ask
         self.on_hold = on_hold
+        # The run's own folder for files it writes (a stitched map), and the paths it wrote. The run record lists them.
+        self.out_dir = out_dir
+        self.files: list[str] = []
         self.calls: list[dict] = []
         # Settings a block could not put back. The run record lists them for the operator.
         self.unrestored: list[dict] = []
@@ -245,7 +248,7 @@ class BlockContext:
             raise BlockFailed(f"the endpoint offers no tool matching {pattern}")
         return matches[0]
 
-    async def _send(self, server: McpServer, pattern: str, arguments: dict | None, checked: bool) -> Any:
+    async def _send(self, server: McpServer, pattern: str, arguments: dict | None, checked: bool, structured: bool = False) -> Any:
         if checked:
             self.check()
         name = await self.resolve(pattern, server)
@@ -261,7 +264,7 @@ class BlockContext:
                     raise Unreachable(f"{name} did not reach the endpoint: {text[:600]}") from exc
             self.calls.append({"tool": name, "args": dict(arguments or {}), "result": text[:200], "error": error})
             if not (error or text.startswith("Error")):
-                return parse_reply(text)
+                return getattr(result, "structured_content", None) if structured else parse_reply(text)
             if held is not None:
                 if not checked or self.on_hold is None:
                     raise BlockFailed(f"{name} is waiting for a person to approve it (request {held.get('request_id')}), and this run cannot wait")
@@ -287,8 +290,9 @@ class BlockContext:
         """Like ``call`` but sent even when the run is stopped or over budget. Use it for cleanup."""
         return await self._send(self.instrument, pattern, arguments, checked=False)
 
-    async def analyse(self, name: str, arguments: dict | None = None) -> Any:
-        """Call a tool of the analysis server."""
+    async def analyse(self, name: str, arguments: dict | None = None, structured: bool = False) -> Any:
+        """Call a tool of the analysis server. ``structured``: return the reply's structured content, which holds
+        fields a tool keeps out of its text (the pixels of read_map_block)."""
         if self.analysis is None:
             raise BlockFailed(f"{name} needs an analysis server, and this endpoint names none (mcp.urls.analysis)")
-        return await self._send(self.analysis, name, arguments, checked=True)
+        return await self._send(self.analysis, name, arguments, checked=True, structured=structured)

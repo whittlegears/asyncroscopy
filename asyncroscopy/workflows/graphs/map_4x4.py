@@ -2,12 +2,13 @@
 
     START -> fov -> plan -> tile --(tile.remaining > 0)--> tile
                              |
-                             +--(otherwise)--> run -> stitch -> home -> END
+                             +--(otherwise)--> run -> stitch -> save -> home -> END
 
 The field of view is read from the microscope and sixteen tiles are laid around the current stage position.
 Tiles are reached by image shift and each is checked against the tile before it. A tile that does not fit
-gets a bridging image closer to the last one. If the field of view is too large for image shift alone, the
-stage moves between groups of tiles.
+gets a bridging image closer to the last one. A tile with no signal (only detector noise) stops the map. If the
+field of view is too large for image shift alone, the stage moves between groups of tiles. The stitched map is
+saved as a file in the run's folder.
 """
 
 from __future__ import annotations
@@ -15,9 +16,13 @@ from __future__ import annotations
 from langgraph.graph import END, START, StateGraph
 
 from ..graph import Steps, Workflow, WorkflowState
+from ..shipped_blocks import EXPOSE_INPUTS
+from ..survey_blocks import TOLERANCE_INPUT
 
 INPUTS = {
     "overlap": {"type": "number", "default": 0.3, "min": 0.05, "max": 0.5, "doc": "Fraction of a tile shared with its neighbour."},
+    "tolerance": TOLERANCE_INPUT,
+    **EXPOSE_INPUTS,
 }
 
 
@@ -34,6 +39,9 @@ def build(use: Steps) -> StateGraph:
         stage_rest="{plan.stage_rest}",
         start_shift_m="{plan.start_shift_m}",
         start_fov_m="{plan.start_fov_m}",
+        tolerance="{inputs.tolerance}",
+        blank_between_images="{inputs.blank_between_images}",
+        dark_std="{inputs.dark_std}",
     ))
     graph.add_node("run", use.block(
         "collect_run",
@@ -43,6 +51,7 @@ def build(use: Steps) -> StateGraph:
         plan={"workflow": "map_4x4", "fov_m": "{tile.fov_m}", "overlap": "{inputs.overlap}"},
     ))
     graph.add_node("stitch", use.block("stitch_map", run="{run.run}"))
+    graph.add_node("save", use.block("save_map", map="{stitch.map}"))
     graph.add_node("home", use.block(
         "return_home",
         xy_m="{plan.centre_xy_m}",
@@ -57,7 +66,8 @@ def build(use: Steps) -> StateGraph:
     graph.add_edge("plan", "tile")
     graph.add_conditional_edges("tile", use.when("tile.remaining > 0", then="tile", otherwise="run", max_visits=40))
     graph.add_edge("run", "stitch")
-    graph.add_edge("stitch", "home")
+    graph.add_edge("stitch", "save")
+    graph.add_edge("save", "home")
     graph.add_edge("home", END)
     return graph
 

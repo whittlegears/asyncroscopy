@@ -6,17 +6,19 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import tifffile
 from fastmcp import Client
 from tiled.client import from_uri
 from tiled.server import SimpleTiledServer
 
 from asyncroscopy.workflows import get_workflow
 from asyncroscopy.workflows.runner import resume_workflow, run_workflow
+from asyncroscopy.workflows.survey_blocks import MATCH_TOLERANCE
 from pytemlib_mcp.analysis_server import create_server
 from pytemlib_mcp.analysis_server.map_store import pixel_to_stage
 from pytemlib_mcp.analysis_server.map_tools import MapTools
 
-from test_workflows import run, twin
+from test_workflows import MAP_PIXELS, run, twin
 
 
 def survey_twin(fits=None):
@@ -57,8 +59,14 @@ def test_the_4_by_4_map_needs_no_settings_and_checks_each_tile_as_it_is_taken(tm
     assert len(checks) == 15 and tile["matched"] == 15 and tile["unchecked"] == 1 and tile["extra"] == 0
     assert checks[0]["image"] == tile["keys"][1] and checks[0]["neighbour"] == tile["keys"][0]
     assert checks[0]["offset_xy_m"] == pytest.approx([2.1e-7, 0.0]) and checks[0]["fov_m"] == 3.0e-7
+    # The check looks for the overlap within the tolerance input (its default here) of where it should be.
+    assert checks[0]["search_m"] == pytest.approx(MATCH_TOLERANCE * 3.0e-7)
     assert record["outputs"]["stitch"]["map"] == "map_abc_map_v1"
-    assert analysis.log[-4][0] == "collect_map_run" and analysis.log[-4][1]["fov_m"] == 3.0e-7
+    assert dict(analysis.log)["collect_map_run"]["fov_m"] == 3.0e-7
+    # The stitched map is saved in the run's own folder and the record names the file.
+    saved = tmp_path / "runs" / record["run_id"] / "map_abc_map_v1.tif"
+    assert record["files"] == [str(saved)] and record["outputs"]["save"]["file"] == str(saved)
+    assert (tifffile.imread(saved) == MAP_PIXELS).all()
 
 
 def test_a_tile_that_does_not_fit_gets_a_bridging_image_closer_to_the_last(tmp_path):
@@ -236,3 +244,37 @@ def test_a_sample_map_with_eds_gives_its_stitched_map_an_eds_point_where_each_sp
         row, col = np.asarray(meta["tile_positions_px"][images.index(tile)]) + (64 - 1) / 2 + inverse @ [(0.75 - 0.5) * 64, (0.25 - 0.5) * 64]
         assert (points[spectrum]["x_m"], points[spectrum]["y_m"]) == pytest.approx(pixel_to_stage(meta, row, col), abs=1e-11)
     assert ("Twin_place_beam", {"position": [0.25, 0.75]}) in instrument.log
+
+
+def stats(std: float) -> str:
+    """view_data's text for an image with this pixel std."""
+    return f"img: image, shape [512, 512], uint16\nstatistics of the pixels read: min 1, max 900, mean 423.2, std {std:.4g}, p1 2, median 400, p99 800"
+
+
+def test_a_tile_with_only_detector_noise_stops_the_map_and_says_why(tmp_path, monkeypatch):
+    # Two lit tiles, then the column valves close: the third tile has the dark-frame std.
+    instrument, analysis, state, checks = survey_twin()
+    instrument.tools["view_data"] = lambda a: stats(4908.0 if state["taken"] <= 2 else 4.143)
+    state["fov"] = 3.0e-7
+    record = run(run_workflow("map_4x4", {"dark_std": 4.2}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "input"))
+    assert record["state"] == "failed" and "no signal at tile 2" in record["error"] and "4.143" in record["error"], record
+    assert state["taken"] == 3 and state["blanked"] and state["shift"] == [0.0, 0.0] and "assemble_map" not in analysis.names()
+    # The stack's setting gives the same stop when the run gives no dark_std.
+    instrument, analysis, state, checks = survey_twin()
+    instrument.tools["view_data"] = lambda a: stats(0.36)
+    monkeypatch.setenv("ASYNCROSCOPY_DARK_STD", "0.5")
+    record = run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "setting"))
+    assert record["state"] == "failed" and "no signal at tile 0" in record["error"] and state["taken"] == 1, record
+
+
+def test_with_blank_between_images_off_the_beam_stays_on_between_tiles_and_is_blanked_at_the_end(tmp_path):
+    instrument, analysis, state, checks = survey_twin()
+    state["fov"] = 3.0e-7
+    record = run(run_workflow("map_4x4", {"blank_between_images": False}, instrument=instrument, analysis=analysis, state_dir=tmp_path))
+    assert record["state"] == "done", record
+    assert all(state["beam_on_at_acquire"]) and len(state["beam_on_at_acquire"]) == 16
+    assert instrument.names().count("Twin_blank_beam") == 1 and state["blanked"]  # only the run's cleanup blanks it
+    instrument, analysis, state, checks = survey_twin()
+    state["fov"] = 3.0e-7
+    run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "on"))
+    assert instrument.names().count("Twin_blank_beam") == 17  # after each tile, and the cleanup

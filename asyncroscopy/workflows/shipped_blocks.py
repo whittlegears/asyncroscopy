@@ -5,8 +5,15 @@ Tool names are glob patterns like ``*_move_stage`` because each instrument's too
 
 from __future__ import annotations
 
+import base64
+import json
 import math
+import re
 
+import numpy as np
+import tifffile
+
+from asyncroscopy import settings
 from asyncroscopy.core.map_analysis import AnalysisFailed, stitch_map
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
 
@@ -15,6 +22,14 @@ from .blocks import Block, BlockContext, BlockFailed, register_block
 MAX_TILES = 2000
 MOVES = ("image_shift", "stage")  # the two ways to reach a tile
 DEFAULT_MAX_SHIFT_M = 1.0e-6  # per axis, same as scanning_beam.DEFAULT_MAX_IMAGE_SHIFT
+# A tile whose pixel std is under this many dark-frame stds shows only detector noise. On the Spectra 300 on 2026-11-28,
+# three dark frames (column valves closed) had a HAADF std of 4.14 to 4.22 counts and a lit tile had 4908 (MEASUREMENTS.md
+# of that day). Thus 3 is far above a dark frame and far below a tile with a sample.
+DARK_MARGIN = 3.0
+STD_IN_TEXT = re.compile(r"\bstd (-?\d+(?:\.\d*)?(?:e[+-]?\d+)?)")  # view_data's text: "... mean 423.2, std 4.143, ..."
+# The largest side of a stitched map saved as a file. The finest pyramid level under it is saved: 8192 px a side is
+# 256 MB at float32, which a desktop viewer opens. The whole map stays in Tiled.
+MAX_SAVED_SIDE = 8192
 
 
 def _move_by(args: dict) -> str:
@@ -109,8 +124,29 @@ async def _put_back(ctx: BlockContext, pattern: str, arguments: dict) -> None:
         ctx.unrestored.append({"tool": pattern, "arguments": dict(arguments), "error": str(exc)[:300]})
 
 
+async def _check_signal(ctx: BlockContext, args: dict, key: str, index: int) -> None:
+    """Stop the map when a tile shows only detector noise: its pixel std is under DARK_MARGIN dark-frame stds.
+
+    The dark-frame std is the dark_std input, else the stack's setting (ASYNCROSCOPY_DARK_STD). With neither, there is
+    no check.
+    """
+    dark = float(args.get("dark_std") or settings.get().dark_std or 0.0)
+    if dark <= 0:
+        return
+    text = str(await ctx.call("view_data", {"key": key, "format": "text"}))
+    found = STD_IN_TEXT.search(text)
+    if not found:
+        raise BlockFailed(f"view_data gave no pixel std for tile {index} ({key}), so its signal cannot be checked: {text[:200]}")
+    std = float(found.group(1))
+    if std < DARK_MARGIN * dark:
+        raise BlockFailed(f"no signal at tile {index}: {key} has a pixel std of {std:.4g}, under {DARK_MARGIN:g} times the dark-frame std "
+                          f"{dark:.4g}, so it shows only detector noise. The beam does not get to the detector (column valves closed, "
+                          "screen in, beam off) or the detector is off. The map stopped here. Correct the beam, then resume the run.")
+
+
 async def _expose(ctx: BlockContext, args: dict, index: int) -> str:
-    """Unblank the beam, take one scanned image and blank again. Returns the image's data key."""
+    """Unblank the beam, take one scanned image, blank again (unless blank_between_images is off) and check that the
+    image has signal. Returns the image's data key."""
     key, failure = None, None
     try:
         await ctx.call("*_unblank_beam")
@@ -125,19 +161,32 @@ async def _expose(ctx: BlockContext, args: dict, index: int) -> str:
             failure = exc
     except BaseException as exc:
         failure = exc
-    # Always blank the beam. If blanking fails, the error still says why the tile failed or which image was taken.
-    try:
-        await ctx.call_always("*_blank_beam")
-    except Exception as blank_error:
-        if failure is not None:
-            raise BlockFailed(f"{failure} (and the beam could not be blanked after it: {str(blank_error)[:300]})") from failure
-        taken = f"; tile {index} was taken as {key}, and is taken again when the run is resumed" if isinstance(key, str) else ""
-        raise BlockFailed(f"the beam could not be blanked after tile {index}{taken}: {str(blank_error)[:300]}") from blank_error
+    # Blank the beam after a failure always, else when asked. If blanking fails, the error still says why the tile
+    # failed or which image was taken. With blank_between_images off, the run's cleanup blanks it at the end.
+    if failure is not None or args.get("blank_between_images", True):
+        try:
+            await ctx.call_always("*_blank_beam")
+        except Exception as blank_error:
+            if failure is not None:
+                raise BlockFailed(f"{failure} (and the beam could not be blanked after it: {str(blank_error)[:300]})") from failure
+            taken = f"; tile {index} was taken as {key}, and is taken again when the run is resumed" if isinstance(key, str) else ""
+            raise BlockFailed(f"the beam could not be blanked after tile {index}{taken}: {str(blank_error)[:300]}") from blank_error
     if failure is not None:
         raise failure
     if not isinstance(key, str):
         raise BlockFailed(f"the acquisition at tile {index} gave no data key: {str(key)[:200]}")
+    await _check_signal(ctx, args, key, index)
     return key
+
+
+# The inputs of every block that takes images with _expose.
+EXPOSE_INPUTS = {
+    "blank_between_images": {"type": "boolean", "default": True, "doc": "Blank the beam after each image. False: the beam stays on "
+                                                                        "between images and is blanked when the run ends."},
+    "dark_std": {"type": "number", "default": 0.0, "min": 0.0, "doc": f"Pixel std of a dark frame (no beam) of the detector, in its counts. A tile "
+                                                         f"under {DARK_MARGIN:g} times this stops the map. 0: the stack's setting "
+                                                         "(ASYNCROSCOPY_DARK_STD); unset, no check."},
+}
 
 
 async def _acquire_tile(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
@@ -198,10 +247,12 @@ register_block(Block(
         "origin_xy_m": {"type": "list", "default": None, "doc": "With image_shift: the stage [x, y] the shifts are measured from (plan_grid's start_xy_m)."},
         "start_shift_m": {"type": "list", "default": None, "doc": "With image_shift: the image shift to go back to after every tile (plan_grid's start_shift_m); left out: [0, 0]."},
         "start_fov_m": {"type": "number", "default": None, "doc": "The field of view to put back if the tile fails or the run is stopped (plan_grid's start_fov_m)."},
+        **EXPOSE_INPUTS,
     },
     outputs={"index": "integer", "remaining": "integer", "keys": "list", "last_key": "string", "stage_xy_m": "list"},
     tools=("*_set_fov", "*_move_stage", "*_get_stage", "*_set_image_shift", "*_get_image_shift", "*_unblank_beam", "*_acquire_scanned_image",
            "*_blank_beam"),
+    conditional_tools=("view_data",),  # only with a dark-frame std (_check_signal)
     always=("*_blank_beam",),
     acts=True,
 ))
@@ -315,6 +366,46 @@ register_block(Block(
             "stage_sigma_m": {"type": "number", "default": None, "doc": "1-sigma error of the stage positions, metres; bounds the overlap search. 0 or left out: 5 % of the field of view."}},
     outputs={"map": "string", "summary": "object"},
     analysis_tools=("assemble_map", "analysis_job_status", "analysis_job_results"),
+))
+
+
+async def _save_map(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
+    if ctx.out_dir is None:
+        raise BlockFailed("this run has no folder to save the map in")
+    key, most = str(args["map"]), int(args["max_side"])
+    info = await ctx.analyse("map_info", {"map": key})
+    pyramid = info.get("pyramid") if isinstance(info, dict) else None
+    if not pyramid:
+        raise BlockFailed(f"map_info gave no pyramid for {key}: {str(info)[:300]}")
+    level = next((lv for lv in pyramid if max(lv["shape"]) <= most), pyramid[-1])  # the finest that fits, else the coarsest
+    rows, cols = level["chunks"]
+    pixels = np.zeros(level["shape"], dtype=np.dtype(level["dtype"]))
+    for i in range(len(rows)):
+        for j in range(len(cols)):
+            block = await ctx.analyse("read_map_block", {"map": key, "level": int(level["level"]), "block": [i, j]}, structured=True)
+            if not isinstance(block, dict) or "data" not in block:
+                raise BlockFailed(f"read_map_block gave no pixels for block {[i, j]} of {key}: {str(block)[:300]}")
+            data = np.frombuffer(base64.b64decode(block["data"]), dtype=np.dtype(block["dtype"])).reshape(block["shape"])
+            r0, c0 = sum(rows[:i]), sum(cols[:j])
+            pixels[r0:r0 + data.shape[0], c0:c0 + data.shape[1]] = data
+    path = ctx.out_dir / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', key)}.tif"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frame = {"map": key, "level": level["level"], "pixel_size_m": level.get("pixel_size_m"), "origin_xy_m": level.get("origin_xy_m"),
+             "axes": info.get("axes")}
+    tifffile.imwrite(str(path), pixels, description=json.dumps(frame))
+    ctx.files.append(str(path))
+    return {"file": str(path), "level": int(level["level"]), "shape": list(pixels.shape)}
+
+
+register_block(Block(
+    name="save_map",
+    summary="Save a stitched map as a TIFF file in the run's folder, at the finest pyramid level up to max_side pixels a side, "
+            "with its pixel size and stage origin. The run record lists the file. The map stays in Tiled.",
+    run=_save_map,
+    inputs={"map": {"type": "string", "doc": "The stitched map's key (stitch_map's map)."},
+            "max_side": {"type": "integer", "default": MAX_SAVED_SIDE, "doc": "The largest side of the saved image, pixels; a larger map is saved at a coarser level."}},
+    outputs={"file": "string", "level": "integer", "shape": "list"},
+    analysis_tools=("map_info", "read_map_block"),
 ))
 
 

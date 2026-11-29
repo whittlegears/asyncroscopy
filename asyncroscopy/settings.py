@@ -81,6 +81,7 @@ class Settings:
     mapper: str | None
     microscope: str | None
     poll_s: float
+    dark_std: float | None  # pixel std of a dark frame of the detector map tiles are taken with; None: no signal check
     claim_check: bool
     auto_promote_after: int
     learn_skills: bool  # a goal run that met its goal drafts a learned skill
@@ -137,6 +138,7 @@ class Settings:
             mapper=env.get("ASYNCROSCOPY_MAPPER") or None,
             microscope=env.get("ASYNCROSCOPY_MICROSCOPE") or None,
             poll_s=_number(env, "ASYNCROSCOPY_POLL_S", 1.0, float),
+            dark_std=_number(env, "ASYNCROSCOPY_DARK_STD", None, float),
             claim_check=_flag(env.get("ASYNCROSCOPY_CLAIM_CHECK"), True),
             auto_promote_after=_number(env, "ASYNCROSCOPY_AUTO_PROMOTE_AFTER", 0, int),
             learn_skills=_flag(env.get("ASYNCROSCOPY_LEARN_SKILLS"), False),

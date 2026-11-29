@@ -327,7 +327,9 @@ async def _drive(record: dict, workflow: Workflow, state_dir: Path, instrument: 
         deadline=began + float(budget["max_seconds"]) - record["seconds_before"] if budget.get("max_seconds") else None,
         on_ask=lambda question: interrupt({"ask": question}),
         on_hold=lambda held: interrupt({"approval": held}),
+        out_dir=state_dir / "runs" / run_id,
     )
+    ctx.files = list(record.get("files") or [])  # a resumed run keeps the files it wrote before
     config = {"configurable": {"thread_id": run_id}, "recursion_limit": recursion_limit(blueprint)}
     used = [all_blocks()[b["block"]] for b in blueprint["nodes"].values()]
     ctx.acts = any(block.acts for block in used)
@@ -511,7 +513,7 @@ async def _drive_checked(record: dict, workflow: Workflow, state_dir: Path, ctx:
         values = snapshot.values or {}
         save(state=state, error=error, questions=questions or None, approvals=held or None, ended=time.time(), outputs=values.get("outputs", {}),
              visits=values.get("visits", {}), at_node=list(snapshot.next), cleanup=cleanup, unrestored=list(ctx.unrestored) or None,
-             restores=(dict(ctx.restores) or None) if state != "done" else None)
+             restores=(dict(ctx.restores) or None) if state != "done" else None, files=list(dict.fromkeys(ctx.files)) or None)
     record.pop("calls_before", None)
     record.pop("seconds_before", None)
     return record

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+import tifffile
 
 from langgraph.graph import END, START, StateGraph
 
@@ -27,9 +30,10 @@ class FakeServer:
 
     async def call(self, name, arguments=None):
         self.log.append((name, dict(arguments or {})))
-        text = self.tools[name](dict(arguments or {}))
-        text = text if isinstance(text, str) else json.dumps(text)
-        return SimpleNamespace(is_error=text.startswith("Error"), structured_content=None, content=[SimpleNamespace(text=text)])
+        reply = self.tools[name](dict(arguments or {}))
+        text = reply if isinstance(reply, str) else json.dumps(reply)
+        return SimpleNamespace(is_error=text.startswith("Error"), structured_content=reply if isinstance(reply, dict) else None,
+                               content=[SimpleNamespace(text=text)])
 
     def names(self):
         return [name for name, _ in self.log]
@@ -84,8 +88,20 @@ def twin(on_acquire=None):
         "assemble_map": lambda a: {"job_id": "j1", "state": "running"},
         "analysis_job_status": lambda a: {"job_id": "j1", "state": "done"},
         "analysis_job_results": lambda a: {"result_keys": {"map": "map_abc_map_v1"}, "summary": {"tiles": 4}},
+        "map_info": lambda a: {"axes": "rows +y, columns +x", "pyramid": [
+            {"level": 0, "shape": [3, 5], "dtype": "<u2", "chunks": [[2, 1], [5]], "pixel_size_m": 1e-9, "origin_xy_m": [0.0, 0.0]}]},
+        "read_map_block": lambda a: map_block(a["block"]),
     })
     return instrument, analysis, state
+
+
+MAP_PIXELS = np.arange(15, dtype="<u2").reshape(3, 5)  # the fake stitched map
+
+
+def map_block(block: list[int]) -> dict:
+    """One block of MAP_PIXELS on its chunk grid of rows [2, 1], as read_map_block gives it."""
+    rows = MAP_PIXELS[:2] if block[0] == 0 else MAP_PIXELS[2:]
+    return {"shape": list(rows.shape), "dtype": "<u2", "data": base64.b64encode(rows.tobytes()).decode("ascii")}
 
 
 INPUTS = {"size_m": 5.0e-7, "fov_m": 3.0e-7}  # a 2 x 2 grid

@@ -2,10 +2,11 @@
 
     START -> plan -> tile --(tile.remaining > 0)--> tile
                       |
-                      +--(otherwise)--> home -> run -> stitch -> END
+                      +--(otherwise)--> home -> run -> stitch -> save -> END
 
 Tiles are reached by image shift by default, so the stage does not move. Use ``move_by: stage`` for a square
-larger than the image shift can reach. The run puts the instrument back as it found it and blanks the beam.
+larger than the image shift can reach. A tile with no signal (only detector noise) stops the map. The stitched map
+is saved as a file in the run's folder. The run puts the instrument back as it found it and blanks the beam.
 Each tile is a checkpoint, so a stopped or failed run continues at its next tile.
 """
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 from langgraph.graph import END, START, StateGraph
 
 from ..graph import Steps, Workflow, WorkflowState
+from ..shipped_blocks import EXPOSE_INPUTS
 
 INPUTS = {
     "size_m": {"type": "number", "default": 6.0e-7, "min": 5.0e-8, "max": 2.0e-5,
@@ -34,6 +36,7 @@ INPUTS = {
     "stage_sigma_m": {"type": "number", "default": 0, "min": 0, "max": 5.0e-6,
                       "doc": "1-sigma error of the stage's reported position, metres; bounds the stitch's overlap search. 0: 5 % of fov_m. "
                              "A real stage may need a larger value."},
+    **EXPOSE_INPUTS,
 }
 
 
@@ -59,6 +62,8 @@ def build(use: Steps) -> StateGraph:
         origin_xy_m="{plan.start_xy_m}",
         start_shift_m="{plan.start_shift_m}",
         start_fov_m="{plan.start_fov_m}",
+        blank_between_images="{inputs.blank_between_images}",
+        dark_std="{inputs.dark_std}",
     ))
     graph.add_node("home", use.block(
         "return_start",
@@ -76,13 +81,15 @@ def build(use: Steps) -> StateGraph:
         plan={"workflow": "map_grid", "size_m": "{inputs.size_m}", "fov_m": "{inputs.fov_m}", "overlap": "{inputs.overlap}"},
     ))
     graph.add_node("stitch", use.block("stitch_map", run="{run.run}", stage_sigma_m="{inputs.stage_sigma_m}"))
+    graph.add_node("save", use.block("save_map", map="{stitch.map}"))
 
     graph.add_edge(START, "plan")
     graph.add_edge("plan", "tile")
     graph.add_conditional_edges("tile", use.when("tile.remaining > 0", then="tile", otherwise="home", max_visits=2000))
     graph.add_edge("home", "run")
     graph.add_edge("run", "stitch")
-    graph.add_edge("stitch", END)
+    graph.add_edge("stitch", "save")
+    graph.add_edge("save", END)
     return graph
 
 
