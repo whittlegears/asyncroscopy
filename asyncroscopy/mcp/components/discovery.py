@@ -15,11 +15,16 @@ from fastmcp.tools import ToolResult, tool
 if TYPE_CHECKING:
     from asyncroscopy.mcp.mcp_server import MCPServer, ServerConfig
 
-KEEP_SHARE = 0.5  # when the best match has every query word, find_tools keeps the matches with this share of its score
+# When the best match has a query word in its name or role, find_tools drops the matches found in prose only below
+# KEEP_SHARE of its score, or below COVER_SHARE when they have a query word the best one lacks.
+KEEP_SHARE = 0.5
+COVER_SHARE = 0.25
 MIN_QUERY_WORD = 3  # shorter query words ("a", "in", "of") find almost every tool, so find_tools leaves them out
 MIN_STEM = 4  # a word matches a longer one that it begins, or that begins it, only from this length ("blank" in "blanking")
 SUFFIXES = ("ing", "es", "ed", "s", "e")  # English endings taken off before words are compared ("imaging", "image": "imag")
-ROLE_SHARE = 0.5  # a word found only in a tool's canonical role and its description counts this share of a word in its name or text
+# What a query word found in each part of a tool counts, times the word's weight: a name says what the tool is, its
+# canonical role (and the role's description) says it for every instrument, its description is prose about much else.
+FIELD_WEIGHTS = {"name": 2.0, "role": 1.0, "description": 0.5}
 
 
 def _words(text: str) -> set[str]:
@@ -137,7 +142,11 @@ class Discovery:
 
         server = self.server
         query = query.strip().lower()
-        words = {stem(w) for w in re.split(r"[\W_]+", query) if len(w) >= MIN_QUERY_WORD}
+        raw = [w for w in re.split(r"[\W_]+", query) if w]
+        words = {stem(w) for w in raw if len(w) >= MIN_QUERY_WORD}
+        # The initials of 2 to 4 query words in a row, as a name abbreviates them ("field of view": fov); kept below
+        # when a tool's name has that word.
+        initials = {"".join(w[0] for w in raw[i:i + n]) for n in (2, 3, 4) for i in range(len(raw) - n + 1)}
         tools = []
         for name in self.call_tool_reaches():
             registered = server.registered[name]
@@ -149,27 +158,36 @@ class Discovery:
             # The role the descriptor gives (declared, else action_roles.role_for at discovery) finds a tool whose own
             # name and text lack the word, as on an older server ("spectrum" finds an EELS acquisition).
             role = getattr(descriptor, "action_role", "") or ""
-            tools.append((name, registered, description, _words(f"{name} {description}"), _words(name), _words(f"{role} {ROLES.get(role, '')}"), exact))
-        df = {w: sum(_has(w, t[3]) or _has(w, t[5]) for t in tools) for w in words}
+            fields = {"name": _words(name), "role": _words(f"{role} {ROLES.get(role, '')}"), "description": _words(description)}
+            tools.append((name, registered, description, fields, exact, _words(command or name)))
+        words |= {a for a in initials if len(a) >= MIN_QUERY_WORD and any(a in t[3]["name"] for t in tools)}
+        df = {w: sum(any(_has(w, part) for part in t[3].values()) for t in tools) for w in words}
         # A word that more than half of the tools have tells nothing about which one is meant ("the", "set" on most
         # instruments), so it is left out, unless every word is such a word. The others count log((N + 1) / df), the
         # inverse document frequency of text search: a rare word counts much more than a common one.
         telling = {w for w in words if df[w] <= len(tools) / 2} or words
         weight = {w: math.log((len(tools) + 1) / max(1, df[w])) for w in telling}
         ranked = []
-        for name, registered, description, tokens, name_tokens, role_tokens, exact in tools:
-            found = [w for w in telling if _has(w, tokens)]
-            by_role = [w for w in telling if w not in found and _has(w, role_tokens)]
-            if words and not found and not by_role and not exact:
+        for name, registered, description, fields, exact, command_words in tools:
+            where = {w: [f for f, part in fields.items() if _has(w, part)] for w in telling}
+            found = [w for w in telling if where[w]]
+            if words and not found and not exact:
                 continue
-            score = sum(weight[w] for w in found) + ROLE_SHARE * sum(weight[w] for w in by_role)
-            ranked.append(((exact, score, len(found) + len(by_role), sum(_has(w, name_tokens) for w in found)), name, registered, description))
-        ranked.sort(key=lambda r: r[0], reverse=True)  # the exact name first, then the score, then more words, then words in the name
-        if ranked and ranked[0][0][2] == len(telling) > 1:  # the best match has every word: keep only the close ones
-            ranked = [r for r in ranked if r[0][0] or r[0][1] >= KEEP_SHARE * ranked[0][0][1]]
+            score = sum(weight[w] * FIELD_WEIGHTS[f] for w in found for f in where[w])
+            named = any({"name", "role"} & set(where[w]) for w in found)  # a word found in the name or role
+            # Between equal scores, the tool whose command has fewer words the query lacks ("spectrum": acquire_spectrum
+            # before acquire_spectrum_image).
+            extra = sum(not any(_has(c, {w}) for w in telling) for c in command_words)
+            ranked.append(((exact, score, len(found), -extra), named, set(found), name, registered, description))
+        ranked.sort(key=lambda r: r[0], reverse=True)  # the exact name first, then the score, then more words, then fewer extra
+        if ranked and ranked[0][1]:
+            # The best match's lead comes from its name or role, not prose. Drop matches found in prose only, unless they
+            # are close (KEEP_SHARE) or have a query word the best one lacks (from COVER_SHARE): another part of the question.
+            best = ranked[0]
+            ranked = [r for r in ranked if r[0][0] or r[1] or r[0][1] >= KEEP_SHARE * best[0][1] or (r[2] - best[2] and r[0][1] >= COVER_SHARE * best[0][1])]
         matches = [{"name": name, "description": description.splitlines()[0][:300] if description else "",
                     "arguments": sorted((registered.parameters or {}).get("properties", {}))}
-                   for _, name, registered, description in ranked]
+                   for _key, _named, _found, name, registered, description in ranked]
         shown = max(1, int(limit))
         return {"count": len(matches), "tools": matches[:shown],
                 **({"note": f"{len(matches) - shown} more: narrow the query"} if len(matches) > shown else {})}

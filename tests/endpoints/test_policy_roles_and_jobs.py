@@ -233,12 +233,20 @@ class TestToolCalls:
             wrapper = server._create_wrapper(lambda arg: "ok", cmd_info(), command, "Scope5")
             server.registered[f"Scope5_{command}"] = Tool.from_function(wrapper, description=inspect.getdoc(getattr(DigitalTwin, command)) or "")
         find = lambda query: [t["name"] for t in server.discovery.find_tools(query)["tools"]]
-        assert find("take an image")[0] == "Scope5_acquire_scanned_image"
-        assert "view_data" in find("what elements are in this spectrum")[:3]
+        assert "Scope5_acquire_scanned_image" in find("take an image")[:2]  # "take" is in the acquire.image role
+        assert "view_data" in find("what elements are in this spectrum")  # "elements" is only in its description
         assert find("zoom in") == ["Scope5_set_fov"]
         assert find("blanking")[0] == "Scope5_blank_beam"
         assert {"Scope5_acquire_scanned_image", "Scope5_acquire_camera_image"} <= set(find("imaging"))
-        assert find("teleporter") == [] and find("Scope5_get_stage")[0] == "Scope5_get_stage"
+        for query in ("take a spectrum", "eds spectrum", "point spectrum"):
+            assert "Scope5_acquire_spectrum" in find(query)[:2], query
+        assert "Scope5_get_stage" in find("where is the stage")[:2]
+        assert find("which detectors are there")[0] == "Scope5_get_detectors"
+        fov = server.discovery.find_tools("what is the field of view")  # "fov" from the initials of "field of view"
+        assert {t["name"] for t in fov["tools"][:2]} & {"Scope5_get_fov", "Scope5_set_fov"} and fov["count"] <= 10
+        stop = find("stop")
+        assert min(stop.index(n) for n in ("stop_all", "Scope5_stop_beam") if n in stop) < stop.index("Scope5_clear_stop")
+        assert find("teleporter") == [] and find("the teleporter") == [] and find("Scope5_get_stage")[0] == "Scope5_get_stage"
 
     def test_only_a_person_continues_a_paused_job(self, server_factory):
         server = server_factory()

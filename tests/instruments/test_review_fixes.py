@@ -424,7 +424,7 @@ def test_place_beam_after_the_field_moved_asks_for_a_new_image(autoscript):
         EM.place_beam(device, [0.2, 0.3])
     EM.place_beam(device, [0.5, 0.5])  # the field's centre is always known
     stage = [float(v) for v in EM.get_stage(device)]
-    EM.move_stage(device, [stage[0] + 5e-8, *stage[1:]])
+    EM.move_stage(device, [stage[0] + 1e-7, *stage[1:]])
     with pytest.raises(ValueError, match="the field of view, the stage changed"):
         EM.place_beam(device, [0.2, 0.3])
     EM.acquire_scanned_image(device, ["haadf"])
@@ -448,15 +448,23 @@ def test_place_beam_uses_the_image_taken_where_the_field_is_now(autoscript):
     assert last_beam_position(client) == pytest.approx([0.25, 0.25])  # the centre of the first tile's image
 
 
-def test_the_frame_tolerance_is_half_a_pixel_or_the_configured_stage_noise(autoscript):
+def test_the_frame_tolerance_is_the_stage_noise_or_half_a_pixel_whichever_is_larger(autoscript, monkeypatch):
+    from asyncroscopy.routines.grid import DEFAULT_STAGE_SIGMA_M
+
     device, client = autoscript
     scan = device._detector_proxies["scan"]
-    scan.imsize, scan.scan_region = 4, [0.0, 0.0, 1.0, 1.0]  # 200 nm field, 50 nm pixels
+    scan.imsize, scan.scan_region = 4, [0.0, 0.0, 1.0, 1.0]  # 200 nm field, 50 nm pixels: half a pixel is 25 nm
+    assert ScanningBeamInstrument._stage_noise_m(device) == DEFAULT_STAGE_SIGMA_M  # the fake STAGE gives none
+    device._detector_proxies["stage"].position_sigma_m = 1e-7  # a STAGE that says its position error is 100 nm
     stage = [float(v) for v in EM.get_stage(device)]
     EM.acquire_scanned_image(device, ["haadf"])
-    EM.move_stage(device, [stage[0] + 2e-8, *stage[1:]])  # less than half a pixel (25 nm)
-    EM.place_beam(device, [0.2, 0.3])
-    device.stage_noise_m = 1e-8  # a configured read-back noise of 10 nm
+    read = type(device)._get_stage
+    jitter = iter([8e-8, -6e-8, 9e-8])  # the read-back jitters by less than the stage's noise
+    monkeypatch.setattr(type(device), "_get_stage", lambda self: [v + (next(jitter) if i == 0 else 0.0) for i, v in enumerate(read(self))])
+    for _ in range(3):
+        EM.place_beam(device, [0.2, 0.3])  # allowed: jitter is not a move
+    monkeypatch.setattr(type(device), "_get_stage", read)
+    EM.move_stage(device, [stage[0] + 1.5e-7, *stage[1:]])  # a move larger than the noise
     with pytest.raises(ValueError, match="the stage changed since it"):
         EM.place_beam(device, [0.2, 0.3])
 

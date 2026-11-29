@@ -41,6 +41,7 @@ from asyncroscopy.instruments.common import stop_latch
 from asyncroscopy.instruments.common.stop_latch import StopLatched  # noqa: F401  (raised here; imported from here by callers)
 from asyncroscopy.instruments.instrument import Instrument
 from asyncroscopy.routines.beam import DEFAULT_BEAM_CURRENT_PA
+from asyncroscopy.routines.grid import DEFAULT_STAGE_SIGMA_M
 from asyncroscopy.utils.commands import action_hints_attribute, command, declared_hints
 
 # Support devices every scanning-beam instrument connects. Each name maps to the device property holding its address.
@@ -55,7 +56,7 @@ DEFAULT_MIN_FOV = 1e-9
 DEFAULT_MAX_FOV = 1e-4
 DEFAULT_MAX_IMAGE_SHIFT = 1e-6  # metres per axis, well inside a Spectra's beam-shift range
 # The field moved since an image when a tilt changed by more than this (degrees) or the scan rotation by more than
-# this (radians); for the stage, image shift and field of view see the stage_noise_m property.
+# this (radians); for the stage, image shift and field of view see _stage_noise_m.
 DEFAULT_FRAME_TILT_DEG = 0.1
 DEFAULT_FRAME_ROTATION_RAD = 1e-3  # turns a point at the edge of a 1000-pixel image by half a pixel
 FRAMES_KEPT = 200  # images remembered, so a survey can come back to the field of an earlier tile and place the beam in it
@@ -226,9 +227,6 @@ class ScanningBeamInstrument(Instrument):
     min_fov = device_property(dtype=float, default_value=DEFAULT_MIN_FOV, doc="Smallest field of view accepted (m).")
     max_fov = device_property(dtype=float, default_value=DEFAULT_MAX_FOV, doc="Largest field of view accepted (m).")
     max_image_shift = device_property(dtype=float, default_value=DEFAULT_MAX_IMAGE_SHIFT, doc="Largest |image shift| per axis accepted (m).")
-    stage_noise_m = device_property(dtype=float, default_value=0.0,
-                                    doc="Stage read-back noise (m): place_beam takes the field as moved since an image when a point moved "
-                                        "by more. 0 uses half a pixel of that image.")
     frame_tilt_deg = device_property(dtype=float, default_value=DEFAULT_FRAME_TILT_DEG, doc="Tilt change (deg) after which an image no longer shows the field.")
     frame_rotation_rad = device_property(dtype=float, default_value=DEFAULT_FRAME_ROTATION_RAD,
                                          doc="Scan rotation change (rad) after which an image no longer shows the field.")
@@ -464,7 +462,7 @@ class ScanningBeamInstrument(Instrument):
             "set_fov": {"args": [{"name": "fov", "type": "number", "units": "m", "min": float(self.min_fov), "max": float(self.max_fov)}]},
             "get_fov": {"returns": {"type": "number", "units": "m"}},
             "place_beam": {"args": [{"name": "position", "type": "array", "items": "number", "elements": ["x", "y"],
-                                     "units": "fraction of the field of view", "min": 0.0, "max": 1.0}]},
+                                     "units": "fraction of the last image", "min": 0.0, "max": 1.0}]},
             "move_stage": {"args": [{"name": "position", **stage}]},
             "get_stage": {"returns": stage},
             "acquire_scanned_image": {"primary": True, "args": [{"name": "detector_list", "type": "array", "items": "string",
@@ -499,7 +497,7 @@ class ScanningBeamInstrument(Instrument):
     @hardware_call(acquires=True)
     def acquire_scanned_image(self, detector_list: list[str]) -> str:
         """
-        Acquire (take) an image with scanning detectors and return its DATA/Tiled key.
+        Acquire an image with scanning detectors and return its DATA/Tiled key.
         The default detector list is ['haadf'] on a STEM and ['se'] on an SEM.
         """
         # Tango cannot send an omitted argument, so remote callers such as the
@@ -530,7 +528,8 @@ class ScanningBeamInstrument(Instrument):
         width, height]), its pixel size and where the field was. Every acquisition that gives an image of the field calls it."""
         state = self._frame_state()
         fov = float(state["fov"][0]) if state.get("fov") is not None else math.nan
-        frame = {"key": key, "region": [float(v) for v in region], "pixel_m": fov * float(region[2]) / max(int(pixels), 1), "state": state}
+        frame = {"key": key, "region": [float(v) for v in region], "pixel_m": fov * float(region[2]) / max(int(pixels), 1), "state": state,
+                 "noise_m": self._stage_noise_m()}
         self._image_frames = [*getattr(self, "_image_frames", []), frame][-FRAMES_KEPT:]
         return key
 
@@ -553,12 +552,22 @@ class ScanningBeamInstrument(Instrument):
         smaller = next((f for f in reversed(same[:-1]) if f["region"][2] * f["region"][3] < here["region"][2] * here["region"][3]), None)
         return here, "", smaller
 
+    def _stage_noise_m(self) -> float:
+        """How far the stage's reported position can differ from where it is, 1 sigma: the STAGE device's position_sigma_m
+        (its specification, or the twin's stage model from the instrument profile), the value the Mapper reads too;
+        DEFAULT_STAGE_SIGMA_M when the STAGE does not give one."""
+        try:
+            reported = float(getattr(self._detector_proxies.get("stage"), "position_sigma_m"))
+        except (tango.DevFailed, AttributeError, TypeError, ValueError):
+            reported = 0.0
+        return reported if math.isfinite(reported) and reported > 0 else DEFAULT_STAGE_SIGMA_M
+
     def _frame_change(self, frame: dict, now: dict) -> str:
         """What moved the field between ``frame`` and ``now`` ("" when nothing did). A point moves by more than the stage
-        read-back noise (stage_noise_m, else half a pixel of the frame's image) when the stage or the image shift moves by
+        read-back noise (_stage_noise_m) and half a pixel of the frame's image when the stage or the image shift moves by
         more, or the field of view changes the half field by more; tilts and the scan rotation have their own limits."""
         then = frame["state"]
-        noise = float(property_value(self, "stage_noise_m") or 0) or frame["pixel_m"] / 2
+        noise = max(frame["noise_m"], frame["pixel_m"] / 2)  # a read-back jitter below the stage's noise is not a move
         changed = []
         if then["fov"] is not None and now["fov"] is not None and abs(float(now["fov"][0]) - float(then["fov"][0])) / 2 > noise:
             changed.append("the field of view")
