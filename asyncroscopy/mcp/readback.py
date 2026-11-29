@@ -5,7 +5,8 @@ console and returns). So after each acting tool with one argument and a role in 
 bridge reads the setting back with, in order:
 
 1. what the device declares in the command's ``action_hints`` ``readback``: a command name, or
-   {"command", "key" (an entry of its JSON object), "values" ({asked: as read}), "settle_s"};
+   {"command", "key" (an entry of its JSON object), "values" ({asked: as read}), "explain" ({read: why the device
+   may stay there}), "settle_s"}; for an older device the MCP config's argument_hints give it (``with_config_args``);
 2. the paired getter: a served, observing, no-argument command with the same subject (set_fov: get_fov, read_fov);
 3. a state reading: a served, observing, no-argument command named get_/read_ plus a ``STATE_WORDS`` word
    (get_parameters), whose JSON object has a key with exactly the same subject (column_valves).
@@ -94,7 +95,7 @@ class ReadBack(Interceptor):
                  if t.device == tool.device and t.command and not t.acts and t.void and t.command != tool.command}
         declared = (device.hints.get(tool.command) or {}).get("readback")
         declared = {"command": declared} if isinstance(declared, str) else declared if isinstance(declared, dict) else {}
-        extra = {"values": declared.get("values") or {}, "settle_s": declared.get("settle_s", SETTLE_S)}
+        extra = {"values": declared.get("values") or {}, "explain": declared.get("explain") or {}, "settle_s": declared.get("settle_s", SETTLE_S)}
         if declared.get("command") in reads:
             key = declared.get("key")
             return {"commands": [declared["command"]], "want": _word_list(key) if key else None, "strict": True, **extra}
@@ -153,9 +154,11 @@ class ReadBack(Interceptor):
             again = self.read(call, source)
             if "value" in again and matches(asked, again["value"], source["values"]) is False and unchanged(before, again):
                 report["applied"] = False
-                report["note"] = (f"the device reported success, but {where} still reads {after['value']!r}, not the {asked!r} asked. "
-                                  "The device may need another spelling or case of this value; do not send the same value again, and do not go on as "
-                                  f"if it were set. If {after['value']!r} is already the state you want, no change is needed")
+                explained = {str(k).casefold(): str(v) for k, v in (source.get("explain") or {}).items()}.get(str(after["value"]).strip().casefold())
+                why = (f"{explained}. Do not send the same value again until that is cleared" if explained else
+                       "The device may need another spelling or case of this value; do not send the same value again")
+                report["note"] = (f"the device reported success, but {where} still reads {after['value']!r}, not the {asked!r} asked. {why}, "
+                                  f"and do not go on as if it were set. If {after['value']!r} is already the state you want, no change is needed")
                 return report
             report.update({k: again[k] for k in ("value", "key") if k in again})
             agree = matches(asked, report["value"], source["values"])

@@ -35,8 +35,8 @@ if TYPE_CHECKING:
 
 
 def check_beam_path(raw: Any) -> dict:
-    """The config's beam_path, checked: {"state_command": str, "state_from": {glob: class glob},
-    "blocked_when": {key: {"values", "reason", "remedy", "tools"}}}; None gives the defaults."""
+    """The config's beam_path, checked: {"state_command": str, "state_from": {glob or @kind: class glob},
+    "blocked_when": {key: {"values" or "open_when", "reason", "remedy", "tools"}}}; None gives the defaults."""
     raw = {} if raw is None else raw
     if not isinstance(raw, dict) or set(raw) - {"state_command", "state_from", "blocked_when"}:
         raise ValueError(f"beam_path takes state_command, state_from and blocked_when, got {raw!r}")
@@ -47,9 +47,13 @@ def check_beam_path(raw: Any) -> dict:
             "blocked_when": beam_path_rules(raw.get("blocked_when", BEAM_PATH_BLOCKS))}
 
 
-def _matches(tool: ToolDescriptor, patterns) -> bool:
+def _matches(server: MCPServer, tool: ToolDescriptor, patterns) -> bool:
+    """Whether a "Class.command" or tool-name glob of ``patterns`` names the tool, or a device-kind selector
+    ("@corrector", "@stem", ...: ``DeviceInfo.kinds``) names its device, whatever its class is called."""
     keys = [tool.name.lower(), f"{tool.dev_class}.{tool.command}".lower()]
-    return any(fnmatchcase(k, str(p).lower()) for p in patterns for k in keys)
+    device = server.devices.get(tool.device or "")
+    kinds = device.kinds() if device is not None else set()
+    return any(str(p)[1:].lower() in kinds if str(p).startswith("@") else fnmatchcase(k, str(p).lower()) for p in patterns for k in keys)
 
 
 def device_groups(server: MCPServer, state_from: dict[str, str]) -> dict[str, int]:
@@ -65,7 +69,7 @@ def device_groups(server: MCPServer, state_from: dict[str, str]) -> dict[str, in
 
     tools = [t for t in server.descriptors.values() if not t.native and t.device]
     for pattern, class_glob in state_from.items():
-        sources = {t.device for t in tools if _matches(t, [pattern])}
+        sources = {t.device for t in tools if _matches(server, t, [pattern])}
         targets = {d.prefix for d in server.devices.values() if fnmatchcase(d.dev_class.lower(), class_glob.lower())}
         for a in sources:
             for b in targets:
@@ -114,12 +118,12 @@ class BeamPathCheck(Interceptor):
 
     def readers(self, tool: ToolDescriptor) -> list:
         """The acquiring device when it has the state command, and the devices state_from relates the tool to."""
-        classes = [c for pattern, c in self.state_from.items() if _matches(tool, [pattern])]
+        classes = [c for pattern, c in self.state_from.items() if _matches(self.server, tool, [pattern])]
         return [d for d in self.server.devices.values() if d.proxy is not None and self.state_command in d.in_types
                 and (d.prefix == tool.device or any(fnmatchcase(d.dev_class.lower(), c.lower()) for c in classes))]
 
     def before_call(self, call: Call) -> Any:
-        rules = {k: r for k, r in self.blocked_when.items() if not r["tools"] or _matches(call.tool, r["tools"])}
+        rules = {k: r for k, r in self.blocked_when.items() if not r["tools"] or _matches(self.server, call.tool, r["tools"])}
         if not rules:
             return None
         readers = self.readers(call.tool)

@@ -4,13 +4,21 @@
 
 # Accepted values for commands whose device server declares none (an older server with no action_hints). They show in
 # the tool schema, and a call outside them is refused before the device and before a person is asked to approve it.
-# A device that declares args keeps its own. ignore_case: true when the server itself ignores case.
+# A device that declares args keeps its own; these can only narrow them (an arg of the same name). ignore_case: true
+# when the server itself ignores case. readback: how the state reads after the command (asyncroscopy.mcp.readback):
+# values {word sent: word read}, explain {word read: why the device may stay there}.
 argument_hints:
   # Upstream 06937bd auto_script.py:400-408: only exactly "open" or "close"; any other word prints "Invalid valve
-  # state" on the server console and the call still reports success.
-  AutoScriptMicroscope.set_column_valves: {args: [{name: state, enum: [open, close]}]}
+  # state" on the server console and the call still reports success. AutoScript reads "NotAllowed" for valves that
+  # are closed and that the vacuum interlock does not let open.
+  AutoScriptMicroscope.set_column_valves:
+    args: [{name: state, enum: [open, close]}]
+    readback: {explain: {NotAllowed: "the vacuum interlock may forbid opening the column valves (they read NotAllowed): check the vacuum"}}
   # Upstream 06937bd auto_script.py:430-436: these words, lowercased by the server; any other word does nothing.
-  AutoScriptMicroscope.set_screen: {args: [{name: position, enum: [in, insert, inserted, out, retract, retracted], ignore_case: true}]}
+  # get_parameters reads the screen as Inserted or Retracted.
+  AutoScriptMicroscope.set_screen:
+    args: [{name: position, enum: [in, insert, inserted, out, retract, retracted], ignore_case: true}]
+    readback: {values: {in: Inserted, insert: Inserted, inserted: Inserted, out: Retracted, retract: Retracted, retracted: Retracted}}
   # The old servers write any number to scan_field_of_view (06937bd auto_script.py _set_fov; initial-testing edf0d7e
   # auto_script.py:356), so set_fov(-1) was accepted. These are the software limits this repository's servers apply by
   # default (asyncroscopy/instruments/scanning_beam.py DEFAULT_MIN_FOV, DEFAULT_MAX_FOV); change them when the
@@ -24,19 +32,22 @@ argument_hints:
 
 # Every endpoint refuses an acquisition (an acquire.* tool) while a state reading says the beam path is blocked: every
 # frame would be detector noise. A device with state_command is read for its own acquisitions; state_from relates
-# other acquiring devices ("Class.command" or tool-name glob) to the class of the device to read. An acquisition with
-# no reading to judge goes ahead, and its reply says the beam path was not checked.
+# other acquiring devices ("Class.command" or tool-name glob, or a device kind such as "@corrector") to the class of
+# the device to read. An acquisition with no reading to judge goes ahead, and its reply says the beam path was not
+# checked. A rule gives the readings that block (values), or the only readings that do not (open_when).
 # The Mapper's start check uses its own packaged rules (asyncroscopy.routines.beam), not these.
 beam_path:
   state_command: get_parameters
   state_from:
     EELS.*: AutoScriptMicroscope
-    CEOSCorrector.*: AutoScriptMicroscope
+    # Every aberration corrector, whatever its class is called (CEOSCorrector, or CORRECTOR on the older server).
+    "@corrector": AutoScriptMicroscope
   blocked_when:
+    # AutoScript reads Opened, Closed, or NotAllowed (closed, and the vacuum interlock does not let them open).
     column_valves:
-      values: [Closed]
-      reason: closed column valves stop the beam above the sample
-      remedy: open them with set_column_valves 'open', then read get_parameters again
+      open_when: [Opened]
+      reason: column valves that are not opened stop the beam above the sample
+      remedy: open them with set_column_valves 'open' (NotAllowed means the vacuum must be ready first), then read get_parameters again
     # Upstream get_parameters reports is_accelerator_on (auto_script.py:504-533). Without high tension there is no beam.
     is_accelerator_on:
       values: [false]

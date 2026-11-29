@@ -165,8 +165,9 @@ class MCPServer:
                 (``asyncroscopy.mcp.attribute_tools``). None or empty: none.
             descriptions: {"Class.command" or tool name: text}: a command's description when its device gives none; added
                 to an attribute tool's. "{command_timeout_s}" in a text becomes the bridge's command timeout.
-            argument_hints: {"Class.command" or tool-name glob: {"args": [{name, enum, min, max, units}]}}, the args of
-                commands whose device declares none (an older server); shown in the tool schema and checked before the call.
+            argument_hints: {"Class.command" or tool-name glob: {"args": [{name, enum, min, max, units}], "readback"}}: the
+                args of commands whose device declares none (an older server), or a narrowing of args it declares; shown
+                in the tool schema and checked before the call. "readback" as ``readback`` takes it, where none is declared.
             beam_path: {"state_command", "state_from", "blocked_when"}: every endpoint refuses an acquisition while a
                 related state reading says the beam path is blocked. None: asyncroscopy.routines.beam's defaults.
             command_timeout_s: How long one device command may take. None: COMMAND_TIMEOUT_MILLIS.
@@ -408,7 +409,8 @@ class MCPServer:
             if found.problem:
                 self.discovery_warnings.append(f"{prefix}: {found.problem}")
             for command_name, func, cmd, hint in found.tools:
-                device.attribute_hints[command_name] = device.hints[command_name] = hint
+                device.attribute_hints[command_name] = hint  # the Tango range; the config may only narrow it
+                device.hints[command_name] = with_config_args({command_name: hint}, dev_class, prefix, [command_name], self.config.argument_hints)[command_name]
                 if self._offers_command(prefix, dev_class, command_name, device.hints):
                     tools.setdefault(prefix, {})[command_name] = (func, cmd)
                     device.in_types[command_name] = cmd.in_type
