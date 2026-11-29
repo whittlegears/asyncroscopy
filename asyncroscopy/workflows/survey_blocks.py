@@ -18,8 +18,19 @@ from typing import NamedTuple
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
 
 from .blocks import Block, BlockContext, BlockFailed, register_block
-from .shipped_blocks import DEFAULT_MAX_SHIFT_M, _expose, _numbers, _put_back
+from .shipped_blocks import (DEFAULT_MAX_SHIFT_M, EXPOSE_INPUTS, IF_FAILED_INPUT, SIGNAL_TOOLS, _blank_kept_beam, _expose, _numbers,
+                             _put_back, _saying)
 
+# How far from where it should be, as a share of the field of view, the live check looks for a tile's overlap.
+# UNVERIFIED: the match replies of the 2026-11-28 Spectra 300 run were not recorded. Its exported tiles, matched again
+# offline (docs/measurements/2026-11-28_spectra300.md), give a predicted-offset error of 5.2 to 6.0 % of the field
+# (larger axis) for the 6 pairs that correlate above 0.97; 17 of 29 pairs give no match, so their error is not known.
+# 0.2 is 3 times the largest known error. match_tiles searches at most 0.6 of the overlap's width (0.18 of the field at
+# overlap 0.3), so a larger value gives no more; the input's max is that cap at the largest overlap (0.5).
+MATCH_TOLERANCE = 0.2
+TOLERANCE_INPUT = {"type": "number", "default": MATCH_TOLERANCE, "min": 0.01, "max": 0.3,
+                   "doc": "How far from where it should be the live check looks for a tile's overlap, as a share of the field of view. "
+                          "match_tiles searches at most 0.6 times the overlap (0.18 at overlap 0.3)."}
 MAX_SURVEY_TILES = 20000
 MAX_SPECTRA_POINTS = 500  # each point adds several checkpoints of the whole run
 NEIGHBOUR_REACH = 0.9  # tiles closer than this share of a field of view on both axes overlap enough to compare
@@ -145,11 +156,13 @@ class _Visit:
     taken_at: list
     counts: dict
     shift: list[float]
+    signal: dict
     field: int | None = None
     origin: list[float] | None = None
 
     async def go_to(self, field: int, at: list[float]) -> None:
         if self.moves:
+            await _blank_kept_beam(self.ctx, self.args)
             await self.ctx.call("*_move_stage", {"position": [at[0], at[1], *self.rest]})
         # Read where the stage really is, because tiles are placed from this.
         self.origin = _numbers(await self.ctx.call("*_get_stage"), 2, "the stage position")[:2]
@@ -159,12 +172,13 @@ class _Visit:
         home = self.home_shift
         await self.ctx.call("*_set_image_shift", {"shift": [home[0] + offset[0], home[1] + offset[1]]})
         self.shift = _numbers(await self.ctx.call("*_get_image_shift"), 2, f"the image shift at tile {what}")[:2]
-        key = await _expose(self.ctx, self.args, what)
+        key = await _expose(self.ctx, self.args, what, self.signal)
         return _Shot(key, [self.origin[0] + self.shift[0] - home[0], self.origin[1] + self.shift[1] - home[1]])
 
     async def fits(self, shot: _Shot, other: _Shot) -> bool:
         offset = [shot.at[0] - other.at[0], shot.at[1] - other.at[1]]
-        reply = await self.ctx.analyse("match_tiles", {"image": shot.key, "neighbour": other.key, "offset_xy_m": offset, "fov_m": self.fov})
+        reply = await self.ctx.analyse("match_tiles", {"image": shot.key, "neighbour": other.key, "offset_xy_m": offset, "fov_m": self.fov,
+                                                       "search_m": float(self.args["tolerance"]) * self.fov})
         if not isinstance(reply, dict) or "matched" not in reply:
             raise BlockFailed(f"match_tiles gave no answer for {shot.key}: {str(reply)[:300]}")
         return bool(reply["matched"])
@@ -242,7 +256,8 @@ async def _survey_tiles(ctx: BlockContext, args: dict, previous: dict | None) ->
     counts = {name: int(last.get(name, 0)) for name in COUNTS}
     plan = levels[level]
     fov, count = float(plan["fov_m"]), int(plan["count"])
-    visit = _Visit(ctx, args, fov, home_shift, rest, moves, max_shift, retries, keys, taken_at, counts, shift=list(home_shift))
+    visit = _Visit(ctx, args, fov, home_shift, rest, moves, max_shift, retries, keys, taken_at, counts, shift=list(home_shift),
+                   signal=dict(last.get("signal") or {}))
 
     measure, done = 0, 0
     try:
@@ -257,7 +272,8 @@ async def _survey_tiles(ctx: BlockContext, args: dict, previous: dict | None) ->
                     break
                 index += 1
         finally:
-            # Put the image shift back after every visit, however it ended.
+            # Put the image shift back after every visit, however it ended, and never leave the beam on past it.
+            await _blank_kept_beam(ctx, args, cleanup=True)
             await _put_back(ctx, "*_set_image_shift", {"shift": home_shift})
     except BaseException:  # on any failure or stop, put back the field of view
         if home_fov:
@@ -266,7 +282,8 @@ async def _survey_tiles(ctx: BlockContext, args: dict, previous: dict | None) ->
     remaining = count - index - 1
     in_later_levels = sum(int(later["count"]) for later in levels[level + 1:])
     return {"level": level, "index": index, "remaining": remaining, "left": remaining + in_later_levels,
-            "measure": measure, "keys": keys, "stage_xy_m": taken_at, "fov_m": fov, "last_key": keys[-1], "shift_m": visit.shift, **counts}
+            "measure": measure, "keys": keys, "stage_xy_m": taken_at, "fov_m": fov, "last_key": keys[-1], "shift_m": visit.shift,
+            "signal": visit.signal, **counts}
 
 
 register_block(Block(
@@ -274,7 +291,8 @@ register_block(Block(
     summary="Take the next tiles of a plan_survey plan, up to 'batch' a visit: the stage goes to each stage position, its tiles are "
             "reached by image shift, and each tile is checked against the one before it (match_tiles); one that does not fit gets a "
             "bridging image closer to the last. Visit it in a loop while 'remaining' is above 0 (one level), and again while "
-            "'left' is above 0 (the next level). 'measure' is 1 when the visit stopped at a tile due for spectra.",
+            "'left' is above 0 (the next level). 'measure' is 1 when the visit stopped at a tile due for spectra. With dark_std it "
+            "checks that each image has signal (output 'signal').",
     run=_survey_tiles,
     inputs={
         "levels": {"type": "list", "doc": "plan_survey's levels."},
@@ -288,12 +306,15 @@ register_block(Block(
         "retries": {"type": "integer", "default": 1, "doc": "Bridging images to try for a tile that does not fit; each is closer to the last tile than the one before."},
         "spectra_every": {"type": "integer", "default": 0, "doc": "End the visit after every this many tiles with measure 1, so the next nodes take spectra there. 0: never."},
         "max_shift_m": {"type": "number", "default": DEFAULT_MAX_SHIFT_M, "doc": "The largest image shift per axis, metres (plan_survey's)."},
+        "tolerance": TOLERANCE_INPUT,
+        **EXPOSE_INPUTS,
     },
     outputs={"level": "integer", "index": "integer", "remaining": "integer", "left": "integer", "measure": "integer", "keys": "list",
              "stage_xy_m": "list", "fov_m": "number", "last_key": "string", "shift_m": "list", "taken": "integer", "matched": "integer",
-             "unmatched": "integer", "unchecked": "integer", "extra": "integer"},
+             "unmatched": "integer", "unchecked": "integer", "extra": "integer", "signal": "object"},
     tools=("*_set_fov", "*_move_stage", "*_get_stage", "*_set_image_shift", "*_get_image_shift", "*_unblank_beam", "*_acquire_scanned_image",
            "*_blank_beam"),
+    conditional_tools=SIGNAL_TOOLS,
     analysis_tools=("match_tiles",),
     always=("*_blank_beam",),
     acts=True,
@@ -369,6 +390,10 @@ register_block(Block(
 
 
 async def _return_home(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
+    return await _saying(args, _go_home(ctx, args))
+
+
+async def _go_home(ctx: BlockContext, args: dict) -> dict:
     if args.get("fov_m"):
         await ctx.call("*_set_fov", {"fov": float(args["fov_m"])})
     shift = _numbers(args["shift_m"], 2, "shift_m")[:2]
@@ -387,7 +412,8 @@ register_block(Block(
             "stage_rest": {"type": "list", "doc": "[z, alpha, beta]."},
             "shift_m": {"type": "list", "doc": "The image shift at the start (plan_survey's start_shift_m)."},
             "fov_m": {"type": "number", "default": None, "doc": "The field of view to put back (plan_survey's start_fov_m)."},
-            "move_stage": {"type": "any", "default": True, "doc": "Falsy: the stage is left alone (plan_survey's moves_stage)."}},
+            "move_stage": {"type": "any", "default": True, "doc": "Falsy: the stage is left alone (plan_survey's moves_stage)."},
+            "if_failed": IF_FAILED_INPUT},
     outputs={"xy_m": "list", "shift_m": "list"},
     tools=("*_move_stage", "*_set_image_shift", "*_set_fov"),
     acts=True,

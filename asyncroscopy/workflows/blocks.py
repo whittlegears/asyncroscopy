@@ -75,6 +75,9 @@ class Block:
     ``inputs`` maps a name to {"type", "default", "doc"}. An input with no default is required.
     ``outputs`` maps a name to its type.
     ``tools`` are glob patterns of the instrument tools it may call.
+    ``conditional_tools`` are instrument tools it calls only for some inputs. Lint does not require an endpoint to offer
+    them; a run that needs one the endpoint lacks fails in words at that call, which may come after the block has acted
+    (the signal check reads an image after taking it). A block says in its comments when it calls them.
     ``analysis_tools`` are the analysis server tools it may call.
     ``always`` are instrument tools the runner calls when the run ends for any reason, such as blanking the beam.
     ``acts`` is True when the block changes the instrument.
@@ -90,6 +93,7 @@ class Block:
     inputs: dict[str, dict] = field(default_factory=dict)
     outputs: dict[str, str] = field(default_factory=dict)
     tools: tuple[str, ...] = ()
+    conditional_tools: tuple[str, ...] = ()
     analysis_tools: tuple[str, ...] = ()
     always: tuple[str, ...] = ()
     acts: bool = False
@@ -97,7 +101,7 @@ class Block:
 
     def describe(self) -> dict:
         return {"name": self.name, "summary": self.summary, "acts": self.acts, "inputs": self.inputs, "outputs": self.outputs,
-                "tools": list(self.tools) + list(self.analysis_tools)}
+                "tools": list(self.tools) + list(self.conditional_tools) + list(self.analysis_tools)}
 
 
 _BLOCKS: dict[str, Block] = {}
@@ -169,11 +173,14 @@ class BlockContext:
     def __init__(
         self, instrument: McpServer, analysis: McpServer | None = None, *, stop_file: Path | None = None,
         max_tool_calls: int | None = None, deadline: float | None = None,
-        on_ask: Callable[[dict], Any] | None = None, on_hold: Callable[[dict], Any] | None = None,
+        on_ask: Callable[[dict], Any] | None = None, on_hold: Callable[[dict], Any] | None = None, out_dir: Path | None = None,
     ) -> None:
         self.instrument, self.analysis = instrument, analysis
         self.stop_file, self.max_tool_calls, self.deadline, self.on_ask = stop_file, max_tool_calls, deadline, on_ask
         self.on_hold = on_hold
+        # The run's own folder for files it writes (a stitched map), and the paths it wrote. The run record lists them.
+        self.out_dir = out_dir
+        self.files: list[str] = []
         self.calls: list[dict] = []
         # Settings a block could not put back. The run record lists them for the operator.
         self.unrestored: list[dict] = []
@@ -242,7 +249,7 @@ class BlockContext:
             raise BlockFailed(f"the endpoint offers no tool matching {pattern}")
         return matches[0]
 
-    async def _send(self, server: McpServer, pattern: str, arguments: dict | None, checked: bool) -> Any:
+    async def _send(self, server: McpServer, pattern: str, arguments: dict | None, checked: bool, structured: bool = False) -> Any:
         if checked:
             self.check()
         name = await self.resolve(pattern, server)
@@ -258,7 +265,7 @@ class BlockContext:
                     raise Unreachable(f"{name} did not reach the endpoint: {text[:600]}") from exc
             self.calls.append({"tool": name, "args": dict(arguments or {}), "result": text[:200], "error": error})
             if not (error or text.startswith("Error")):
-                return parse_reply(text)
+                return getattr(result, "structured_content", None) if structured else parse_reply(text)
             if held is not None:
                 if not checked or self.on_hold is None:
                     raise BlockFailed(f"{name} is waiting for a person to approve it (request {held.get('request_id')}), and this run cannot wait")
@@ -284,8 +291,9 @@ class BlockContext:
         """Like ``call`` but sent even when the run is stopped or over budget. Use it for cleanup."""
         return await self._send(self.instrument, pattern, arguments, checked=False)
 
-    async def analyse(self, name: str, arguments: dict | None = None) -> Any:
-        """Call a tool of the analysis server."""
+    async def analyse(self, name: str, arguments: dict | None = None, structured: bool = False) -> Any:
+        """Call a tool of the analysis server. ``structured``: return the reply's structured content, which holds
+        fields a tool keeps out of its text (the pixels of read_map_block)."""
         if self.analysis is None:
             raise BlockFailed(f"{name} needs an analysis server, and this endpoint names none (mcp.urls.analysis)")
-        return await self._send(self.analysis, name, arguments, checked=True)
+        return await self._send(self.analysis, name, arguments, checked=True, structured=structured)

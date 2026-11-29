@@ -7,13 +7,15 @@
     tile -> eds -> eels --(tile.remaining > 0)--> tile                     one level, a batch of tiles at a time
                      +--(otherwise)--> run -> stitch -> maps
     maps --(tile.left > 0)--> tile                                         the next, finer level
-       +--(otherwise)--> home -> END
+       +--(otherwise)--> home -> save -> END
 
 Level 0 covers ``size_m`` at ``fov_m``. Each deeper level covers the same square at a field of view ``zoom``
 times smaller, and every level is stitched into its own map. Tiles are reached by image shift; when the square is
 wider than the image shift reaches, the stage moves between groups of tiles. Each tile is checked against the
 one before it where the two overlap (not the first tile after a stage move), and a tile that does not fit gets
-a bridging image.
+a bridging image. A tile with no signal stops the map when the beam path is blocked, and is noted otherwise
+(vacuum, a hole). After the instrument is back home, every level's map is saved as a file in the run's folder;
+a failed save is a note.
 
 The inner loop is ``tile -> eds -> eels``. ``tile`` takes up to ``batch`` tiles a visit and stops early at a
 tile due for spectra, where ``eds`` and ``eels`` each take a spectrum if switched on. To do more at those
@@ -22,7 +24,8 @@ points, add a node between ``tile`` and the edge back.
 A plan of more than ``ask_over`` images is put to a person before the first move. EDS spectra are marked on the
 map at their tiles; EELS spectra are kept in the run's record but are not marked on the map. A run that finishes
 puts back the field of view, the image shift and the stage; a failed or stopped one puts back the field of view
-and image shift and leaves the stage. The beam is blanked after every image and spectrum.
+and image shift and leaves the stage. The beam is blanked after every spectrum, and after every image unless
+blank_between_images is off; then it is blanked before each stage move and when the tiles end or fail.
 """
 
 from __future__ import annotations
@@ -30,7 +33,8 @@ from __future__ import annotations
 from langgraph.graph import END, START, StateGraph
 
 from ..graph import Steps, Workflow, WorkflowState
-from ..survey_blocks import MAX_SPECTRA_POINTS, MAX_SURVEY_TILES
+from ..shipped_blocks import EXPOSE_INPUTS
+from ..survey_blocks import MAX_SPECTRA_POINTS, MAX_SURVEY_TILES, TOLERANCE_INPUT
 
 # Cap on visits of the tile node over the whole run. With batch 1 every tile is a visit, and every spectra stop and
 # every level adds one more, so any plan plan_survey accepts fits under it.
@@ -63,6 +67,8 @@ INPUTS = {
                       "doc": "The farthest from its zero the stage may be sent on x or y, metres. A plan that needs more is refused before anything moves."},
     "stage_sigma_m": {"type": "number", "default": 0, "min": 0, "max": 5.0e-6,
                       "doc": "1-sigma error of the stage's reported position, metres; bounds the stitch's overlap search. 0: 5 % of the field of view."},
+    "tolerance": TOLERANCE_INPUT,
+    **EXPOSE_INPUTS,
 }
 
 
@@ -95,6 +101,10 @@ def build(use: Steps) -> StateGraph:
         retries="{inputs.retries}",
         spectra_every="{inputs.spectra_every}",
         max_shift_m="{inputs.max_shift_m}",
+        tolerance="{inputs.tolerance}",
+        blank_between_images="{inputs.blank_between_images}",
+        dark_std="{inputs.dark_std}",
+        dark_in_a_row="{inputs.dark_in_a_row}",
     ))
     graph.add_node("eds", use.block(
         "spectrum_here",
@@ -136,7 +146,9 @@ def build(use: Steps) -> StateGraph:
         shift_m="{plan.start_shift_m}",
         fov_m="{plan.start_fov_m}",
         move_stage="{plan.moves_stage}",
+        if_failed="The stitched maps are in Tiled; their files were not written.",
     ))
+    graph.add_node("save", use.block("save_map", maps="{maps.items}"))
 
     # Ask a person about a large plan
     graph.add_edge(START, "plan")
@@ -150,7 +162,9 @@ def build(use: Steps) -> StateGraph:
     graph.add_edge("run", "stitch")
     graph.add_edge("stitch", "maps")
     graph.add_conditional_edges("maps", use.when("tile.left > 0", then="tile", otherwise="home", max_visits=VISITS))
-    graph.add_edge("home", END)
+    # save every level's map as a file once the instrument is back
+    graph.add_edge("home", "save")
+    graph.add_edge("save", END)
     return graph
 
 

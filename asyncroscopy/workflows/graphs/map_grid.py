@@ -2,15 +2,17 @@
 
     START -> plan -> tile --(tile.remaining > 0)--> tile
                       |
-                      +--(otherwise)--> home -> run -> stitch -> END
+                      +--(otherwise)--> home -> run -> stitch -> save -> END
 
 Give the size of the square or the number of tiles along each side. Tiles are taken at the field of view the
 instrument is at unless fov_m is given. They are reached by image shift by default, so the stage does not move;
-use ``move_by: stage`` for a square larger than the image shift can reach.
+use ``move_by: stage`` for a square larger than the image shift can reach. A tile with no signal stops the map when
+the beam path is blocked, and is noted otherwise (vacuum, a hole).
 
 At the end the field of view and the image shift (or, with ``move_by: stage``, the stage) are put back, and the
-beam is blanked after every tile. State is saved after each tile, so resume_workflow continues a stopped or failed
-run at the tile that was not finished.
+stitched map is saved as a file in the run's folder; a failed save is a note. The beam is blanked after every tile
+unless blank_between_images is off; then it is blanked before each stage move and when the tiles end or fail.
+State is saved after each tile, so resume_workflow continues a stopped or failed run at the tile that was not finished.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from __future__ import annotations
 from langgraph.graph import END, START, StateGraph
 
 from ..graph import Steps, Workflow, WorkflowState
+from ..shipped_blocks import EXPOSE_INPUTS
 
 INPUTS = {
     "size_m": {"type": "number", "default": 0, "min": 0, "max": 2.0e-5,
@@ -38,6 +41,7 @@ INPUTS = {
     "stage_sigma_m": {"type": "number", "default": 0, "min": 0, "max": 5.0e-6,
                       "doc": "1-sigma error of the stage's reported position, metres; bounds the stitch's overlap search. 0: 5 % of fov_m. "
                              "A real stage may need a larger value."},
+    **EXPOSE_INPUTS,
 }
 
 
@@ -63,6 +67,9 @@ def build(use: Steps) -> StateGraph:
         origin_xy_m="{plan.start_xy_m}",
         start_shift_m="{plan.start_shift_m}",
         start_fov_m="{plan.start_fov_m}",
+        blank_between_images="{inputs.blank_between_images}",
+        dark_std="{inputs.dark_std}",
+        dark_in_a_row="{inputs.dark_in_a_row}",
     ))
     graph.add_node("home", use.block(
         "return_start",
@@ -71,6 +78,7 @@ def build(use: Steps) -> StateGraph:
         move_by="{inputs.move_by}",
         shift_m="{plan.start_shift_m}",
         fov_m="{plan.start_fov_m}",
+        if_failed="The tiles are in Tiled; the map was not stitched or written as a file.",
     ))
     graph.add_node("run", use.block(
         "collect_run",
@@ -80,13 +88,15 @@ def build(use: Steps) -> StateGraph:
         plan={"workflow": "map_grid", "size_m": "{plan.size_m}", "tiles_per_side": "{plan.rows}", "fov_m": "{plan.fov_m}", "overlap": "{inputs.overlap}"},
     ))
     graph.add_node("stitch", use.block("stitch_map", run="{run.run}", stage_sigma_m="{inputs.stage_sigma_m}"))
+    graph.add_node("save", use.block("save_map", maps=["{stitch.map}"]))
 
     graph.add_edge(START, "plan")
     graph.add_edge("plan", "tile")
     graph.add_conditional_edges("tile", use.when("tile.remaining > 0", then="tile", otherwise="home", max_visits=2000))
     graph.add_edge("home", "run")
     graph.add_edge("run", "stitch")
-    graph.add_edge("stitch", END)
+    graph.add_edge("stitch", "save")
+    graph.add_edge("save", END)
     return graph
 
 

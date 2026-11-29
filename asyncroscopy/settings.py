@@ -12,6 +12,8 @@ or the feature is off. Paths left unset fall under ``outputs_root``.
 
 from __future__ import annotations
 
+import json
+import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -35,9 +37,32 @@ def _number(env: Mapping[str, str], name: str, default, kind):
     if not text.strip():
         return default
     try:
-        return kind(text)
+        value = kind(text)
     except ValueError:
         raise ValueError(f"{name} must be a number, got {text!r}") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {text!r}")
+    return value
+
+
+def per_detector(value, what: str) -> dict[str, float]:
+    """``value`` as {detector name: a finite number above 0}. Raises ValueError naming ``what``."""
+    if not isinstance(value, dict) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
+                                              for v in value.values()):
+        raise ValueError(f'{what} must map a detector name to a number above 0, such as {{"haadf": 4.2}}, not {str(value)[:200]}')
+    return {str(k): float(v) for k, v in value.items()}
+
+
+def _per_detector(env: Mapping[str, str], name: str) -> dict[str, float] | None:
+    """``env[name]`` as a JSON object for ``per_detector``; missing or blank is None."""
+    text = env.get(name, "")
+    if not text.strip():
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = text
+    return per_detector(value, name)
 
 
 @dataclass(frozen=True)
@@ -81,6 +106,7 @@ class Settings:
     mapper: str | None
     microscope: str | None
     poll_s: float
+    dark_std: dict[str, float] | None  # pixel std of a dark frame per detector, for the map's no-signal check; None: no check
     claim_check: bool
     auto_promote_after: int
     learn_skills: bool  # a goal run that met its goal drafts a learned skill
@@ -137,6 +163,7 @@ class Settings:
             mapper=env.get("ASYNCROSCOPY_MAPPER") or None,
             microscope=env.get("ASYNCROSCOPY_MICROSCOPE") or None,
             poll_s=_number(env, "ASYNCROSCOPY_POLL_S", 1.0, float),
+            dark_std=_per_detector(env, "ASYNCROSCOPY_DARK_STD"),
             claim_check=_flag(env.get("ASYNCROSCOPY_CLAIM_CHECK"), True),
             auto_promote_after=_number(env, "ASYNCROSCOPY_AUTO_PROMOTE_AFTER", 0, int),
             learn_skills=_flag(env.get("ASYNCROSCOPY_LEARN_SKILLS"), False),

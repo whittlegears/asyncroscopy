@@ -28,21 +28,33 @@ import math
 from dataclasses import dataclass
 
 DEFAULT_MAX_BEAM_CURRENT_AGE_S = 900.0
+# The get_parameters readings on the beam's path to a scanning detector: the value that lets the beam through
+# (AutoScript's words, compared without case) and what to say when another value is read. Any other value blocks:
+# the column valves are also "NotAllowed" (closed, and the vacuum forbids opening them).
+BEAM_PATH = {
+    "column_valves": ("opened", "the column valves are {}, so no beam reaches the sample: open them (set_column_valves 'open')"),
+    "beam_stopper": ("retracted", "the beam stopper is {}, so no beam reaches the sample: retract it (set_beam_stopper)"),
+    "is_accelerator_on": ("true", "the accelerator is off (is_accelerator_on {}), so there is no beam"),
+    "screen": ("retracted", "the fluorescent screen is {}, so no beam reaches the scanning detectors: retract it (set_screen 'retracted')"),
+}
 
 
 def beam_path_blocked(parameters: dict) -> str | None:
     """Why no beam can reach a scanning detector, from a microscope's ``get_parameters``, or None.
 
-    Closed column valves stop the beam above the sample, and an inserted fluorescent screen stops it above the
-    scanning detectors: either way every frame is black, and a map would spend hours recording nothing. A backend
-    reports ``column_valves`` ("Opened" or "Closed") and ``screen`` ("Inserted" or "Retracted"); one that reports
-    neither is not judged.
+    Each reading of BEAM_PATH that the reply has is judged; one it does not have is not. Closed column valves or an
+    inserted screen make every frame black, and a map would spend hours recording nothing.
     """
-    if str(parameters.get("column_valves", "")).strip().lower() == "closed":
-        return "the column valves are closed, so no beam reaches the sample: open them (set_column_valves 'open')"
-    if str(parameters.get("screen", "")).strip().lower() == "inserted":
-        return "the fluorescent screen is inserted, so no beam reaches the scanning detectors: retract it (set_screen 'retracted')"
+    for name, (through, why) in BEAM_PATH.items():
+        if name in parameters and str(parameters[name]).strip().lower() != through:
+            return why.format(str(parameters[name]).strip())
     return None
+
+
+def beam_path_open(parameters: dict) -> bool:
+    """True only when the reply has every reading of BEAM_PATH and each lets the beam through. A backend that does not
+    report one (AutoScript reports no screen) cannot say the path is open."""
+    return all(name in parameters for name in BEAM_PATH) and beam_path_blocked(parameters) is None
 # The current a microscope assumes until it has measured one.
 DEFAULT_BEAM_CURRENT_PA = 50.0
 

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+import tifffile
 
 from langgraph.graph import END, START, StateGraph
 
@@ -27,9 +30,10 @@ class FakeServer:
 
     async def call(self, name, arguments=None):
         self.log.append((name, dict(arguments or {})))
-        text = self.tools[name](dict(arguments or {}))
-        text = text if isinstance(text, str) else json.dumps(text)
-        return SimpleNamespace(is_error=text.startswith("Error"), structured_content=None, content=[SimpleNamespace(text=text)])
+        reply = self.tools[name](dict(arguments or {}))
+        text = reply if isinstance(reply, str) else json.dumps(reply)
+        return SimpleNamespace(is_error=text.startswith("Error"), structured_content=reply if isinstance(reply, dict) else None,
+                               content=[SimpleNamespace(text=text)])
 
     def names(self):
         return [name for name, _ in self.log]
@@ -84,8 +88,20 @@ def twin(on_acquire=None):
         "assemble_map": lambda a: {"job_id": "j1", "state": "running"},
         "analysis_job_status": lambda a: {"job_id": "j1", "state": "done"},
         "analysis_job_results": lambda a: {"result_keys": {"map": "map_abc_map_v1"}, "summary": {"tiles": 4}},
+        "map_info": lambda a: {"axes": "rows +y, columns +x", "pyramid": [
+            {"level": 0, "shape": [3, 5], "dtype": "<u2", "chunks": [[2, 1], [5]], "pixel_size_m": 1e-9, "origin_xy_m": [0.0, 0.0]}]},
+        "read_map_block": lambda a: map_block(a["block"]),
     })
     return instrument, analysis, state
+
+
+MAP_PIXELS = np.arange(15, dtype="<u2").reshape(3, 5)  # the fake stitched map
+
+
+def map_block(block: list[int]) -> dict:
+    """One block of MAP_PIXELS on its chunk grid of rows [2, 1], as read_map_block gives it."""
+    rows = MAP_PIXELS[:2] if block[0] == 0 else MAP_PIXELS[2:]
+    return {"shape": list(rows.shape), "dtype": "<u2", "data": base64.b64encode(rows.tobytes()).decode("ascii")}
 
 
 INPUTS = {"size_m": 5.0e-7, "fov_m": 3.0e-7}  # a 2 x 2 grid
@@ -315,6 +331,23 @@ def test_the_map_can_move_the_stage_instead_and_a_square_beyond_the_beams_reach_
     assert state["taken"] == 0 and not {"Twin_set_image_shift", "Twin_move_stage"} & set(instrument.names())
     bad = run(run_workflow("map_grid", {**INPUTS, "move_by": "teleport"}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "c"))
     assert bad["state"] == "failed" and "move_by must be one of" in bad["error"]
+
+
+def test_a_map_by_stage_runs_on_an_instrument_that_reports_no_image_shift_limit(tmp_path):
+    """The microscope's old servers (upstream 06937bd) have no get_image_shift_limit. map_grid calls it only for
+    move_by image_shift, so lint does not require it; a stage map runs, an image-shift map fails in words first."""
+    instrument, analysis, state = twin()
+    del instrument.tools["Twin_get_image_shift_limit"]
+    lint = get_workflow("map_grid").lint(list(instrument.tools), list(analysis.tools))
+    assert lint["problems"] == [] and "*_get_image_shift_limit" in lint["tools"]  # an approver still sees it
+    record = run(run_workflow("map_grid", {**INPUTS, "move_by": "stage"}, instrument=instrument, analysis=analysis, state_dir=tmp_path / "a"))
+    assert record["state"] == "done", record
+
+    instrument, analysis, state = twin()
+    del instrument.tools["Twin_get_image_shift_limit"]
+    shifted = run(run_workflow("map_grid", INPUTS, instrument=instrument, analysis=analysis, state_dir=tmp_path / "b"))
+    assert shifted["state"] == "failed" and "get_image_shift_limit" in shifted["error"], shifted
+    assert state["taken"] == 0 and not {"Twin_set_image_shift", "Twin_move_stage"} & set(instrument.names())
 
 
 def test_the_stitch_is_given_the_stage_error_when_the_caller_states_it(tmp_path):
@@ -1322,3 +1355,15 @@ def test_review_and_approve_agree_on_an_expired_approval(tmp_path, monkeypatch):
     assert review["approval_expired"] and review["can_approve"] and review["why_not"] is None
     renewed = run(tools["approve_workflow"](name="tiles_only", approver="sam", expected_hash=reviewed))
     assert renewed["ok"] and renewed["approval"]["expires"] is None
+
+
+def test_the_run_folder_follows_the_outputs_setting_and_not_the_start_folder(tmp_path):
+    import os, subprocess, sys
+    from pathlib import Path
+    from asyncroscopy import settings
+    outputs, elsewhere = tmp_path / "lab_outputs", tmp_path / "another_folder"
+    elsewhere.mkdir()
+    code = "from asyncroscopy.workflows import runner, library; print(runner.DEFAULT_STATE_DIR); print(library.DEFAULT_LIBRARY)"
+    env = {**os.environ, settings.OUTPUTS_ENV: str(outputs), "PYTHONPATH": os.getcwd()}
+    lines = subprocess.run([sys.executable, "-c", code], cwd=elsewhere, env=env, capture_output=True, text=True, check=True).stdout.split()
+    assert [Path(p) for p in lines] == [outputs.resolve() / "workflows", outputs.resolve() / "workflows" / "library"]

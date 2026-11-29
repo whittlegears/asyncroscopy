@@ -6,17 +6,19 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import tifffile
 from fastmcp import Client
 from tiled.client import from_uri
 from tiled.server import SimpleTiledServer
 
 from asyncroscopy.workflows import get_workflow
 from asyncroscopy.workflows.runner import resume_workflow, run_workflow
+from asyncroscopy.workflows.survey_blocks import MATCH_TOLERANCE
 from pytemlib_mcp.analysis_server import create_server
 from pytemlib_mcp.analysis_server.map_store import pixel_to_stage
 from pytemlib_mcp.analysis_server.map_tools import MapTools
 
-from test_workflows import run, twin
+from test_workflows import MAP_PIXELS, run, twin
 
 
 def survey_twin(fits=None):
@@ -57,8 +59,25 @@ def test_the_4_by_4_map_needs_no_settings_and_checks_each_tile_as_it_is_taken(tm
     assert len(checks) == 15 and tile["matched"] == 15 and tile["unchecked"] == 1 and tile["extra"] == 0
     assert checks[0]["image"] == tile["keys"][1] and checks[0]["neighbour"] == tile["keys"][0]
     assert checks[0]["offset_xy_m"] == pytest.approx([2.1e-7, 0.0]) and checks[0]["fov_m"] == 3.0e-7
+    # The check looks for the overlap within the tolerance input (its default here) of where it should be.
+    assert checks[0]["search_m"] == pytest.approx(MATCH_TOLERANCE * 3.0e-7)
     assert record["outputs"]["stitch"]["map"] == "map_abc_map_v1"
-    assert analysis.log[-4][0] == "collect_map_run" and analysis.log[-4][1]["fov_m"] == 3.0e-7
+    assert dict(analysis.log)["collect_map_run"]["fov_m"] == 3.0e-7
+    # Once the instrument is back home, the stitched map is saved in the run's own folder and the record names the file.
+    saved = tmp_path / "runs" / record["run_id"] / "map_abc_map_v1.tif"
+    assert record["files"] == [str(saved)] and record["outputs"]["save"] == {"files": [str(saved)], "note": ""}
+    assert (tifffile.imread(saved) == MAP_PIXELS).all()
+    names = instrument.names()
+    assert names[-1] == "Twin_blank_beam" and "Twin_set_fov" in names[-3:]  # home came before the save, which calls no instrument tool
+
+
+def test_a_map_that_cannot_be_saved_as_a_file_ends_done_with_a_note(tmp_path):
+    instrument, analysis, state, checks = survey_twin()
+    analysis.tools["read_map_block"] = lambda a: "Error: the analysis server lost the map"
+    state["fov"] = 3.0e-7
+    record = run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path))
+    assert record["state"] == "done" and record["outputs"]["save"]["files"] == [] and record.get("files") is None, record
+    assert "map_abc_map_v1 was not saved as a file" in record["outputs"]["save"]["note"] and state["shift"] == [0.0, 0.0]
 
 
 def test_a_tile_that_does_not_fit_gets_a_bridging_image_closer_to_the_last(tmp_path):
