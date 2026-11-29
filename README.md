@@ -103,7 +103,7 @@ asyncroscopy/
 | `digital_twin_mapping.yaml` | DigitalTwin with realistic instrument effects, a 2 um sample, and Mapper |
 | `mcp_dt.yaml` | MCP endpoint for the twin (port 8000); the agent and SciAgentGUI both use it |
 | `mcp_operator.yaml` | Optional operator endpoint (port 8001, this machine only): operator-only commands such as the twin's `export_ground_truth`, for benchmarks. Not started by default; set `mcp.operator_port` on an agent config to start it beside it |
-| `qwen-llm.yaml` | Agent server on a local Qwen3 model (laptop GPU); `gemma-llm.yaml` is the 31B workstation version |
+| `qwen-llm.yaml` | Workflow server on a local Qwen3 model (laptop GPU); `gemma-llm.yaml` is the 31B workstation version |
 | `mcp.yaml` | Agent MCP endpoint for the Spectra 300 (hardware; 127.0.0.1:8000) |
 
 These are some examples of the available configs, which define the instrument class, supporting devices, Tango connection, and Tiled settings.

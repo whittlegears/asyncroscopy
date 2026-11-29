@@ -1328,6 +1328,75 @@ def test_the_workflow_operator_endpoint_binds_to_loopback_only(capsys):
     assert "needs --http-host 127.0.0.1" in capsys.readouterr().out
 
 
+def test_the_agent_server_starts_the_workflow_operator_endpoint_on_its_own_port(tmp_path):
+    from fastmcp import Client
+
+    from asyncroscopy.core.net import is_loopback_host
+    from asyncroscopy.mcp.agent_mcp_server import AgentMCPServer
+    from asyncroscopy.workflows import Library
+    from asyncroscopy.workflows.authoring import TEMPLATE
+    from asyncroscopy.workflows.server import WorkflowServer
+
+    agent = AgentMCPServer("Some_Agents", [], verbose=False)
+    instrument, analysis, _state = twin()
+    agent.workflows = WorkflowServer(FakeEndpoints(instrument, analysis, True), state_dir=tmp_path / "state", library=Library(tmp_path / "library"))
+    assert "operator_endpoints" not in agent.endpoint_info() and agent.endpoint_info()["urls"]["workflow_operator"] is None
+    url = agent.bind_workflow_operator("0.0.0.0", 0)  # a remote host is not used: the endpoint has no login
+    try:
+        host, port = agent.operator_socket.getsockname()[:2]
+        assert is_loopback_host(host) and port > 0 and url == f"http://{host}:{port}/mcp"
+        info = agent.endpoint_info()
+        assert info["urls"]["workflow_operator"] == url
+        assert info["operator_endpoints"] == {"workflow_operator": {"serves": "workflow_approvals", "for": "apps, not models", "started_here": True}}
+
+        registered = []
+        agent.mcp.add_tool = registered.append
+        agent.setup()
+        operator_only = {"review_workflow", "approve_workflow", "reject_workflow"}
+        assert not operator_only & {fn.__name__ for fn in registered}
+        assert not operator_only & {tool.name for tool in agent.workflow_tools()}
+        agent.operator.setup()
+
+        async def as_the_person(tool=None, **arguments):
+            async with Client(agent.operator.mcp) as client:
+                if tool is None:
+                    return {t.name for t in await client.list_tools()}
+                return await call(client, tool, **arguments)
+
+        assert operator_only <= run(as_the_person())
+        operator_info = run(as_the_person("endpoint_info"))
+        assert operator_info["role"] == "operator" and operator_info["urls"]["workflow_operator"] == url
+        # One library: what the agent proposes, the person reviews and rejects, and the agent then reads.
+        assert operator_info["library"] == str(agent.workflows.library.root.resolve())
+        tools = {fn.__name__: fn for fn in agent.workflows.tools()}
+        assert run(tools["propose_workflow"](user_request=ASKED, source=TEMPLATE))["ok"]
+        review = run(as_the_person("review_workflow", name="tiles_only"))
+        assert review["ok"] and review["status"] == "draft"
+        rejected = run(as_the_person("reject_workflow", name="tiles_only", reason="too large", expected_hash=review["hash"]))
+        assert rejected["ok"] and rejected["rejection"]["via"] == "Some_Agents_workflow_operator"
+        listed = {w["name"]: w for w in run(tools["list_workflows"]())["workflows"]}
+        assert listed["tiles_only"]["rejected"] == "too large"
+    finally:
+        agent.operator_socket.close()
+
+
+def test_the_agent_server_does_not_start_an_operator_endpoint_when_one_is_configured(monkeypatch):
+    from asyncroscopy.mcp import agent_mcp_server
+
+    started = []
+    monkeypatch.setattr(agent_mcp_server.AgentMCPServer, "start", lambda self, **kwargs: started.append(self))
+    configured = "http://127.0.0.1:1/mcp"
+    argv = ["--name", "A", "--transport", "streamable-http", "--http-host", "127.0.0.1", "--http-port", "0", "--quiet"]
+    assert agent_mcp_server.main([*argv, "--urls-json", json.dumps({"workflow_operator": configured})]) == 0
+    assert started[-1].operator is None and started[-1].endpoint_info()["urls"]["workflow_operator"] == configured
+    assert not started[-1].endpoint_info()["operator_endpoints"]["workflow_operator"]["started_here"]
+    assert agent_mcp_server.main(argv) == 0
+    try:
+        assert started[-1].operator is not None and started[-1].endpoint_info()["operator_endpoints"]["workflow_operator"]["started_here"]
+    finally:
+        started[-1].operator_socket.close()
+
+
 def test_review_and_approve_agree_on_an_expired_approval(tmp_path, monkeypatch):
     from asyncroscopy.workflows import Library
     from asyncroscopy.workflows import server as workflow_server

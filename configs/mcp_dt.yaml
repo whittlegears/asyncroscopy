@@ -52,7 +52,6 @@ mcp:
   urls:
     operator: http://127.0.0.1:8001/mcp
     agent_server: http://127.0.0.1:8002/mcp
-    workflow_operator: http://127.0.0.1:8004/mcp
     tiled: http://localhost:9091
     analysis: http://127.0.0.1:8003/mcp
   # run_job refuses a plan whose estimate is over these (the agent tells the user the

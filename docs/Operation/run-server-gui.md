@@ -3,7 +3,7 @@
 ```bash
 uv run startup_guis/server_gui.py   # Tango database, devices, Tiled (run_servers.py)
 uv run startup_guis/mcp_gui.py      # MCP bridge (run_mcp.py)
-uv run startup_guis/llm_gui.py      # agent MCP server (run_llm.py)
+uv run startup_guis/llm_gui.py      # workflow server (run_llm.py)
 uv run startup_guis/pytemlib_mcp.py # pyTEMlib analysis MCP server (run_pytemlib.py)
 ```
 

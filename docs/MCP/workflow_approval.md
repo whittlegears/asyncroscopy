@@ -1,5 +1,19 @@
 # Workflow approval
 
+## Decision: where approvals are served
+
+An agent writes a workflow as a draft, which runs only on a digital twin. A person approves it in the GUI, and only
+then does it run on the real instrument.
+
+- (a) The workflow server serves approve and reject on a second, private loopback port, and only the GUI connects to it.
+  Pro: one Python code path makes every check (hash, twin rehearsal, approvers.json); the agent endpoint never has these tools. Con: one more port in the workflow server's process.
+- (b) The GUI writes the approvals itself (approvals.json, or a GUI store), and the workflow server only reads them.
+  Pro: no approval port. Con: the GUI must copy the hash, rehearsal and approvers checks in TypeScript and find the library on disk; the two copies can drift.
+
+Chosen: (a). It is simpler, because the checks stay in one place. Both keep "the agent can never approve".
+
+## Overview
+
 A workflow that an agent writes (`propose_workflow`) is a **draft**. A draft runs on a digital twin only. It runs on
 the real instrument only after a person approves it. A person approves in one of two places:
 
@@ -19,36 +33,49 @@ Both write the same records in the same library (`outputs/workflows/library`: `a
 
 No agent can call these tools.
 
-- The agent MCP server (`configs/gemma-llm.yaml`, port 8002) does not offer `review_workflow`,
-  `approve_workflow` or `reject_workflow`. The swarm's agents do not get them either, even with the
-  `*workflow*` tool glob: they are not in `WorkflowServer.tools()` or `AgentMCPServer.workflow_tools()`.
-- The tools are offered only by the workflow operator endpoint. This is a separate process of the same module, with
-  `--endpoint-role operator`. It has no swarm and no model, and it says that it is an operator endpoint
-  (`endpoint_info.role` and `action_space.endpoint.role` are `"operator"`). This is the same pattern as the
-  instrument's operator endpoint (`configs/mcp_operator.yaml`, port 8001).
-- The endpoint has no login, so it binds to loopback only. `run_llm.py` and `agent_mcp_server` refuse any other
-  host. Anyone who can reach the port can approve, in the same way that anyone who can run the command on this host
-  can approve.
-- The login in each record is the account the endpoint runs under (`getpass.getuser()` in that process). If the
-  library has `approvers.json`, only those logins may approve or reject, as on the command line. `approver` is the
-  name the person gives, and is kept as `by`.
+- The workflow server (`configs/gemma-llm.yaml`) does not offer `review_workflow`, `approve_workflow` or
+  `reject_workflow` on its own endpoint. The swarm's agents do not get them either, even with the `*workflow*` tool
+  glob: they are not in `WorkflowServer.tools()` or `AgentMCPServer.workflow_tools()`.
+- The tools are offered only by the workflow operator endpoint, on its own port. It has no swarm and no model, and it
+  says that it is an operator endpoint (`endpoint_info.role` and `action_space.endpoint.role` are `"operator"`).
+  This is the same pattern as the instrument's operator endpoint (`configs/mcp_operator.yaml`).
+- The endpoint has no login, so it binds to loopback only. The workflow server binds it to loopback even when its own
+  endpoint binds elsewhere (`allow_remote_bind`); `run_llm.py` and `agent_mcp_server --endpoint-role operator` refuse
+  any other host. Anyone who can reach the port can approve, in the same way that anyone who can run the command on
+  this host can approve.
+- The login in each record is the account the endpoint's process runs under (`getpass.getuser()`). The endpoint
+  now runs in the workflow server's process, so this is the workflow server's login, not the login of the person at
+  the GUI. If the library has `approvers.json`, the endpoint approves or rejects only when that login is in the
+  list. The list therefore controls which workflow server's account may record approvals. It does not identify the
+  person. The person is `approver`, the name they type, kept as `by`. The command line (`python -m
+  asyncroscopy.workflows approve`) records the login of whoever runs it, and `approvers.json` applies to that login.
 
 ## Start it
 
-Start it on the GUI's machine, from the same directory as the agent MCP server, so that both read the same library
-and the same run records (`outputs/workflows`):
+You do not start it. The workflow server (`run_llm.py`, with workflows on) starts it in its own process, on a
+separate loopback port, and it serves the workflow server's own workflow library and run records. The port is
+`agent.workflow_operator_port` (`--workflow-operator-port`); `0`, the default, takes a free port at start. Its name
+(kept as `via` in each record) is the workflow server's name with `_workflow_operator` added.
+
+It is not started when `agent.urls.workflow_operator` names an endpoint that is already running. That is the older
+set-up, and it still works: a separate process of the same module, started from the same directory as the agent
+server so that both read the same library and runs:
 
 ```bash
-uv run startup_scripts/run_llm.py --yaml configs/workflow_operator.yaml    # http://127.0.0.1:8004/mcp
+uv run startup_scripts/run_llm.py --yaml configs/workflow_operator.yaml
 ```
 
-The config is the agent config with `agent.endpoint_role: operator`. The model and agent keys are ignored.
+That config is the agent config with `agent.endpoint_role: operator`. The model and agent keys are ignored. Give its
+URL as `agent.urls.workflow_operator` in the agent config.
 
 ## How an app reaches it
 
-1. Connect to `http://127.0.0.1:8004/mcp`.
-2. Call `endpoint_info`. `role == "operator"` and `serves == "workflow_approvals"` identify this endpoint. Find it
-   by these fields, not by its port or name.
+1. Call `endpoint_info` on the workflow server. `urls.workflow_operator` is the endpoint's URL.
+   `operator_endpoints.workflow_operator` is `{"serves": "workflow_approvals", "for": "apps, not models",
+   "started_here": true}` (`started_here` is false for a configured one). Connect to that URL as an internal server
+   of the app: do not show it as an instrument, and do not give it to a model.
+2. Call `endpoint_info` on it. `role == "operator"` and `serves == "workflow_approvals"` identify this endpoint. Find
+   it by these fields, not by its port or name.
 3. Call `action_space`. It is in the instrument endpoints' shape, with `instruments`, `state` and `jobs` empty. Its
    `actions` list the three tools. Each has `device: null` and `command: null`:
 
@@ -59,7 +86,7 @@ The config is the agent config with `agent.endpoint_role: operator`. The model a
    | `reject_workflow` | `other` | `high` | `act` |
 
 4. Never give these tools to a model. Call them only when a person presses a button. The list of workflows to show
-   comes from `list_workflows` on the agent MCP server, where a draft has `status: "draft"`. A rejected draft also
+   comes from `list_workflows` on the workflow server, where a draft has `status: "draft"`. A rejected draft also
    has `rejected` (the reason). A draft that changed after its approval has a `note`.
 
 Every tool returns a JSON object with `ok`. When `ok` is false, `error` is a sentence to show to the person, and
@@ -175,3 +202,5 @@ is not `expected_hash`, when `reason` is empty, or when the login is not in `app
 `tests/agents/test_workflows.py::test_a_person_reviews_approves_and_rejects_through_the_operator_endpoint_only`
 drives this contract over MCP, including a draft re-proposed between the review and the approval (refused). `tests/agents/test_agent.py` checks that the agent endpoint and the swarm never get
 these tools. `tests/startup/test_run_servers.py` checks the loopback rule.
+`tests/agents/test_workflows.py::test_the_agent_server_starts_the_workflow_operator_endpoint_on_its_own_port` checks
+that the workflow server reports the endpoint it starts, serves the tools only there, and shares its library.

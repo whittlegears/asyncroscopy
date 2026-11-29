@@ -3,6 +3,10 @@
 #
 #   uv run startup_scripts/run_llm.py --yaml configs/workflow_operator.yaml
 #
+# The default stack does not need it: the agent MCP server starts its own workflow operator endpoint and reports it in
+# endpoint_info (urls.workflow_operator). Use this file only for a separate one, and then give its URL as
+# agent.urls.workflow_operator in the agent config, so the agent server does not start its own.
+#
 # Run it on the GUI's machine, from the same directory as the agent MCP server (configs/gemma-llm.yaml), so both
 # read the same workflow library (outputs/workflows/library) and runs (outputs/workflows).
 # Keep http_host at 127.0.0.1: approving lets a workflow run on the real instrument, and this endpoint has no login.

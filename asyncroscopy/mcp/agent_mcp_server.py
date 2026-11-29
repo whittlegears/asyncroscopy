@@ -13,6 +13,10 @@ model, only the tools a person uses to review, approve and reject workflows (``W
 with ``endpoint_info`` and ``action_space`` saying so. It mirrors the instrument's operator endpoint
 (``mcp_server --endpoint-role operator``): a separate process, bound to loopback because it has no login, that an
 app calls for a person and never hands to a model. ``docs/MCP/workflow_approval.md`` is its contract.
+
+The agent server starts that operator endpoint itself (``bind_workflow_operator``), in this process on its own loopback
+port, sharing this server's workflow library and runs, unless ``urls.workflow_operator`` names one already running. The
+agent endpoint never serves the operator tools; only the separate port does, and it binds loopback only.
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ def with_images(answer: str, images: list[dict]):
 # What query_agent may run. The empty string is the swarm and the rest are the named graphs.
 GraphName = Literal["", *AGENT_GRAPHS]
 ENDPOINT_ROLES = ("agent", "operator")
+WORKFLOW_APPROVALS = "workflow_approvals"  # endpoint_info.serves of the workflow operator endpoint; apps find it by this
 # The workflow operator endpoint's tools as action-space entries: (tool, role, risk, effect).
 OPERATOR_ACTIONS = (("review_workflow", "setting.read", "low", "observe"), ("approve_workflow", "other", "high", "act"),
                     ("reject_workflow", "other", "high", "act"))
@@ -90,6 +95,7 @@ class AgentMCPServer:
         workflows_hardware: bool = False,
         endpoint_role: str = "agent",
         urls: dict[str, str | None] | None = None,
+        workflow_server=None,
     ) -> None:
         """
         Args:
@@ -108,6 +114,8 @@ class AgentMCPServer:
             endpoint_role (str): "agent" (default) serves the swarm and the workflow tools. "operator" serves only
                 the workflow review, approve and reject tools, for a person; no swarm and no model.
             urls (dict): The other endpoints endpoint_info reports (``asyncroscopy.core.names.endpoint_url_names``), from the config.
+            workflow_server (WorkflowServer, optional): For the operator role, the workflow server to serve, so it
+                shares the agent server's library and runs; default: a new one.
         """
         if endpoint_role not in ENDPOINT_ROLES:
             raise ValueError(f"endpoint_role must be one of {ENDPOINT_ROLES}, got {endpoint_role!r}")
@@ -115,11 +123,14 @@ class AgentMCPServer:
         self.urls = endpoint_urls(urls)
         self.mcp_urls = list(mcp_urls)
         self.endpoint_role = endpoint_role
+        self.operator: AgentMCPServer | None = None  # the workflow operator endpoint this agent server started
+        self.operator_socket: socket.socket | None = None
         if endpoint_role == "operator":
             from asyncroscopy.workflows.server import Endpoints, WorkflowServer
 
             self.swarm = None
-            self.workflows = WorkflowServer(Endpoints(self.mcp_urls[0] if self.mcp_urls else None, caller="workflow-operator"), name=name)
+            self.workflows = workflow_server or WorkflowServer(
+                Endpoints(self.mcp_urls[0] if self.mcp_urls else None, caller="workflow-operator"), name=name)
             self.mcp = FastMCP(name)
             self._query_lock = asyncio.Lock()
             return
@@ -159,6 +170,38 @@ class AgentMCPServer:
 
         return [StructuredTool.from_function(coroutine=fn, name=fn.__name__, description=fn.__doc__) for fn in self.workflows.tools()]
 
+    def operator_tools(self) -> list:
+        """The workflow review, approve and reject tools this operator endpoint serves; records name this endpoint."""
+        return self.workflows.operator_tools(via=self.mcp.name)
+
+    def bind_workflow_operator(self, host: str, port: int = 0) -> str:
+        """Start-up: bind the workflow operator endpoint's socket and return its URL, which endpoint_info then reports.
+
+        It serves this server's own workflow library and runs, on its own port, from this process (``start`` serves
+        it). ``host`` is used when it is loopback, else loopback is: the endpoint has no login. ``port`` 0 takes a free
+        one. Raises OSError when the port cannot be bound."""
+        if self.endpoint_role != "agent" or self.workflows is None:
+            raise ValueError("only an agent server that runs workflows starts a workflow operator endpoint")
+        from asyncroscopy.core.net import LOOPBACK_FALLBACK
+
+        host = (host if is_loopback_host(host) else LOOPBACK_FALLBACK).strip("[]")
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            sock.bind((host, int(port)))
+        except OSError:
+            sock.close()
+            raise
+        bound_host, bound_port = sock.getsockname()[:2]
+        shown = f"[{bound_host}]" if family == socket.AF_INET6 else bound_host
+        url = f"http://{shown}:{bound_port}/mcp"
+        self.urls["workflow_operator"] = url
+        self.operator = AgentMCPServer(f"{self.mcp.name}_workflow_operator", self.mcp_urls, verbose=self.verbose,
+                                       endpoint_role="operator", workflow_server=self.workflows)
+        self.operator.urls = self.urls  # one dict: both endpoints report the same URLs
+        self.operator_socket = sock
+        return url
+
     def endpoint_info(self) -> dict:
         """For apps, not models. On the agent server: role 'agent_server', the services it offers (services.workflows: key -> tool name)
         and the other endpoints (urls). On the workflow operator endpoint: role 'operator', serves 'workflow_approvals',
@@ -166,17 +209,23 @@ class AgentMCPServer:
         if self.endpoint_role == "agent":
             offered = {fn.__name__ for fn in self.workflows.tools()} if self.workflows is not None else set()
             workflows = {verb: name for verb, name in workflow_services.items() if name in offered}
-            return {"role": "agent_server", "urls": dict(self.urls), "services": {"workflows": workflows} if workflows else {}}
-        return {"role": self.endpoint_role, "serves": "workflow_approvals", "urls": dict(self.urls),
+            info = {"role": "agent_server", "urls": dict(self.urls), "services": {"workflows": workflows} if workflows else {}}
+            if self.urls.get("workflow_operator"):
+                # urls.workflow_operator is a person's endpoint: an app calls it when a person presses a button and
+                # never gives its tools to a model. started_here: this process serves it (else it was configured).
+                info["operator_endpoints"] = {"workflow_operator": {"serves": WORKFLOW_APPROVALS, "for": "apps, not models",
+                                                                    "started_here": self.operator is not None}}
+            return info
+        return {"role": self.endpoint_role, "serves": WORKFLOW_APPROVALS, "urls": dict(self.urls),
                 "library": str(self.workflows.library.root.resolve()), "state_dir": str(self.workflows.state_dir.resolve()),
-                "tools": [fn.__name__ for fn in self.workflows.operator_tools()]}
+                "tools": [fn.__name__ for fn in self.operator_tools()]}
 
     def action_space(self) -> dict:
         """For apps, not models: the workflow operator controls, in the instrument endpoints' action-space shape."""
         from asyncroscopy.core.names import ROLES
         from asyncroscopy.mcp.action_space import SCHEMA_VERSION, _purpose
 
-        docs = {fn.__name__: fn.__doc__ or "" for fn in self.workflows.operator_tools()}
+        docs = {fn.__name__: fn.__doc__ or "" for fn in self.operator_tools()}
         actions = [{"tool": tool, "device": None, "command": None, "role": role, "role_source": "declared",
                     "purpose": _purpose(docs[tool], None), "risk": risk, "effect": effect}
                    for tool, role, risk, effect in OPERATOR_ACTIONS]
@@ -186,7 +235,7 @@ class AgentMCPServer:
     def setup(self) -> None:
         """Register the swarm tools on the FastMCP instance."""
         if self.endpoint_role == "operator":
-            native = [*self.workflows.operator_tools(), self.endpoint_info, self.action_space]
+            native = [*self.operator_tools(), self.endpoint_info, self.action_space]
             for tool_func in native:
                 self.mcp.add_tool(tool_func)
             print(f"MCP workflow operator endpoint ready: {len(native)} tool(s) registered", flush=True)
@@ -302,7 +351,27 @@ class AgentMCPServer:
         self.setup()
         if transport not in (None, "stdio"):
             kwargs["middleware"] = [*kwargs.get("middleware", []), *host_guard.middleware(kwargs.get("host", ""), allowed_hosts or [])]
-        self.mcp.run(transport=transport, **kwargs)
+        if self.operator is None:
+            self.mcp.run(transport=transport, **kwargs)
+            return
+        import anyio
+
+        self.operator.setup()
+        bound, bound_port = self.operator_socket.getsockname()[:2]
+        print(f"Workflow operator endpoint (for apps, not models) at {self.urls['workflow_operator']}", flush=True)
+
+        async def serve_both() -> None:
+            async with anyio.create_task_group() as group:
+                async def serve(run) -> None:
+                    await run()
+                    group.cancel_scope.cancel()  # one stopped (Ctrl+C, an error): stop the other too
+
+                group.start_soon(serve, lambda: self.mcp.run_async(transport=transport, **kwargs))
+                group.start_soon(serve, lambda: self.operator.mcp.run_http_async(
+                    show_banner=False, transport=transport, host=bound, port=bound_port, sockets=[self.operator_socket],
+                    middleware=host_guard.middleware(bound, [])))
+
+        anyio.run(serve_both)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -330,6 +399,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                              "without this a non-loopback --http-host is refused.")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--urls-json", default="{}", help='{"operator", "agent_server", "workflow_operator", "tiled", "analysis": URL}: the endpoints endpoint_info reports.')
+    parser.add_argument("--workflow-operator-port", type=int, default=0,
+                        help="Port of the workflow operator endpoint this server starts on loopback; 0 (default): a free one. "
+                             "Not started when --urls-json names a workflow_operator already running, or with --no-workflows.")
     parser.add_argument("--allowed-hosts-json", default="[]", help="Hosts besides the bind host and this computer that requests may name in Host or Origin.")
     return parser.parse_args(argv)
 
@@ -356,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         if bind_error:
             print(
                 f"MCP ERROR: http://{args.http_host}:{args.http_port} is already in use - "
-                f"another agent MCP server is likely still running with a different config. "
+                f"another workflow server is likely still running with a different config. "
                 f"Stop it or choose a different port. ({bind_error})",
                 flush=True,
             )
@@ -376,6 +448,13 @@ def main(argv: list[str] | None = None) -> int:
         endpoint_role=args.endpoint_role,
         urls=json.loads(args.urls_json),
     )
+    if args.transport == "streamable-http" and args.endpoint_role == "agent" and server.workflows is not None and not server.urls["workflow_operator"]:
+        try:
+            server.bind_workflow_operator(args.http_host, args.workflow_operator_port)
+        except OSError as exc:
+            print(f"MCP ERROR: the workflow operator endpoint cannot bind port {args.workflow_operator_port} on loopback ({exc}). "
+                  "Choose another agent.workflow_operator_port, or 0 for a free one.", flush=True)
+            return 1
     if args.transport == "streamable-http":
         print(
             f"Starting {args.name} at http://{args.http_host}:{args.http_port}/mcp "

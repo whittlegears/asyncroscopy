@@ -188,7 +188,7 @@ def test_run_mcp_builds_server_command(fake_uv):
 def test_load_agent_config():
     config = run_llm.load_config(run_llm.PROJECT_DIR / "configs" / "gemma-llm.yaml")
 
-    assert config.agent.name == "Asyncroscopy_Agent_MCP"
+    assert config.agent.name == "Asyncroscopy_Workflow_MCP"
     assert config.agent.transport == "streamable-http"
     assert config.agent.http_port == 8002
     assert config.agent.model == "gemma4:31b"
@@ -274,6 +274,55 @@ def test_run_llm_starts_the_workflow_operator_endpoint_on_loopback_only(tmp_path
         path.write_text(f"agent: {{name: W, transport: streamable-http, {text}, http_port: 8004}}", encoding="utf-8")
         with pytest.raises(run_llm.ConfigError, match=problem):
             run_llm.load_config(path)
+
+
+def test_run_llm_passes_the_workflow_operator_port_and_the_default_stack_needs_no_separate_operator(tmp_path):
+    from asyncroscopy.mcp.agent_mcp_server import parse_args
+
+    default = run_llm.load_config(run_llm.PROJECT_DIR / "configs" / "gemma-llm.yaml")
+    assert default.agent.urls["workflow_operator"] is None  # the agent server starts its own
+    assert parse_args(run_llm.build_command(default)[run_llm.build_command(default).index("--name"):]).workflow_operator_port == 0
+    path = tmp_path / "agent.yaml"
+    path.write_text("agent: {name: A, transport: streamable-http, http_host: 127.0.0.1, http_port: 9100, workflow_operator_port: 9101}", encoding="utf-8")
+    command = run_llm.build_command(run_llm.load_config(path))
+    assert parse_args(command[command.index("--name"):]).workflow_operator_port == 9101
+    for port in (9100, 70000, -1):
+        path.write_text(f"agent: {{name: A, transport: streamable-http, http_host: 127.0.0.1, http_port: 9100, workflow_operator_port: {port}}}", encoding="utf-8")
+        with pytest.raises(run_llm.ConfigError, match="workflow_operator_port"):
+            run_llm.load_config(path)
+
+
+def test_run_llm_warns_that_an_operator_endpoint_ignores_workflow_operator_port(tmp_path, capsys):
+    path = tmp_path / "operator.yaml"
+    path.write_text("agent: {name: W, transport: streamable-http, http_host: 127.0.0.1, http_port: 9100, endpoint_role: operator, "
+                    "workflow_operator_port: 9101}", encoding="utf-8")
+    command = run_llm.build_command(run_llm.load_config(path))
+    assert "is ignored with agent.endpoint_role operator" in capsys.readouterr().err
+    assert "--workflow-operator-port" not in command
+
+
+def test_run_llm_cleanup_also_stops_a_run_recorded_under_an_earlier_name_on_the_same_port(tmp_path, monkeypatch):
+    for stem in ("run_llm_Old_Name_9100", "run_llm_Other_9101"):
+        (tmp_path / f"{stem}.json").write_text("{}", encoding="utf-8")
+    cleaned = []
+
+    class Recorder:
+        def __init__(self, name):
+            self.name, self.state_dir = name, tmp_path
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            cleaned.append(self.name)
+
+    monkeypatch.setattr(run_llm, "ProcessManager", Recorder)
+    monkeypatch.setattr(run_llm, "stop_on_termination", lambda: None)
+    monkeypatch.setattr(run_llm, "install_shutdown_handlers", lambda pid: None)
+    path = tmp_path / "agent.yaml"
+    path.write_text("agent: {name: New_Name, transport: streamable-http, http_host: 127.0.0.1, http_port: 9100}", encoding="utf-8")
+    assert run_llm.main(["--yaml", str(path), "--cleanup"]) == 0
+    assert cleaned == ["run_llm_New_Name_9100", "run_llm_Old_Name_9100"]
 
 
 def test_run_llm_skips_sync_when_extras_installed(fake_uv, monkeypatch):

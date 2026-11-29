@@ -21,7 +21,7 @@ uv run python -m asyncroscopy.agents.run general "what is in the latest spectrum
 uv run python -m asyncroscopy.agents.run team "map a 600 nm square here and find the 3 most interesting regions"
 ```
 
-The agent MCP server (`asyncroscopy/mcp/agent_mcp_server.py`) runs the same graphs through `query_agent(prompt, graph="team")`.
+The workflow server (`asyncroscopy/mcp/agent_mcp_server.py`) runs the same graphs through `query_agent(prompt, graph="team")`.
 
 Long experiments are one job: `run_job` (plan checked, then started) and `wait_for_job` (waits on instrument jobs and on the analysis server's stitching and scoring jobs, and returns their `result_keys` and `summary` when done). The envelope's separate reserve/start/status/results/release tools stay on the endpoint for scripts and the `mapping` graph, but agents are not given them.
 
@@ -160,9 +160,9 @@ A procedure whose calls are the same every time is a LangGraph workflow (`asyncr
 | `spectrum_on_feature` | Survey image, find the most distinct feature, spectrum on it, read the peaks, put the field of view back | `find_feature_then_measure` |
 | `spectrum_at_best_region` | The best region of a scored map, then `spectrum_on_feature` there | `best_region_spectrum` |
 
-A workflow runs in the agent MCP server's process (`asyncroscopy.mcp.agent_mcp_server`, started by `startup_scripts/run_llm.py`; on by default, `agent.workflows: false` switches it off), the one place workflows run, so every instrument call goes through the endpoint's safety policy and trace, it can be stopped (`stop_workflow`) and resumed, and its cleanup blanks the beam whatever happens. A finished run's reply lists the tools it called (`tools_called`), so the goal checker and the claim check count its acquisitions and moves as the agent's own. A skill with the older `run:` list is listed as unavailable, with the reason.
+A workflow runs in the workflow server's process (`asyncroscopy.mcp.agent_mcp_server`, started by `startup_scripts/run_llm.py`; on by default, `agent.workflows: false` switches it off), the one place workflows run, so every instrument call goes through the endpoint's safety policy and trace, it can be stopped (`stop_workflow`) and resumed, and its cleanup blanks the beam whatever happens. A finished run's reply lists the tools it called (`tools_called`), so the goal checker and the claim check count its acquisitions and moves as the agent's own. A skill with the older `run:` list is listed as unavailable, with the reason.
 
-One run at a time acts on the instrument. Two maps running together undo each other: each blanks the beam and sets the image shift and field of view for its own tile, and the other's next image is taken with them. So the instrument endpoint gives turns (`take_turn`, `give_turn`, `turn_status`; `asyncroscopy/mcp/components/turns.py`), and they hold across processes: a run started from the command line and one started through the agent server queue behind each other.
+One run at a time acts on the instrument. Two maps running together undo each other: each blanks the beam and sets the image shift and field of view for its own tile, and the other's next image is taken with them. So the instrument endpoint gives turns (`take_turn`, `give_turn`, `turn_status`; `asyncroscopy/mcp/components/turns.py`), and they hold across processes: a run started from the command line and one started through the workflow server queue behind each other.
 
 - A workflow with a block that acts on the instrument queues for the turn before its first call. Until its turn comes its state is `queued`, and `queue` in its record says its place and which runs are ahead. It starts by itself; `stop_workflow` takes it out of the line.
 - A workflow that only reads data or analyses (stitching, scoring) takes no turn and starts at once, beside anything else.

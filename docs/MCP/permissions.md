@@ -32,7 +32,7 @@ releases a held call on the operator endpoint. An app only shows the held call a
 - **Init, Kill and RestartServer stay hidden** on every endpoint, as before; `Disconnect` is listed on the
   agent endpoint with permission `never` and refused. The operator endpoint lists none of the four.
 - **A TIFF acquisition has no `primary_array`**: the file is the one array.
-- **The agent MCP server reports `role: "agent_server"`** in its `endpoint_info` (it had no `endpoint_info`
+- **The workflow server reports `role: "agent_server"`** in its `endpoint_info` (it had no `endpoint_info`
   before).
 
 ## Permission values
@@ -75,7 +75,6 @@ mcp:
   urls:                      # the stack's other endpoints, reported in endpoint_info; leave out what does not run
     operator: http://127.0.0.1:8001/mcp
     agent_server: http://127.0.0.1:8002/mcp
-    workflow_operator: http://127.0.0.1:8004/mcp
     tiled: http://localhost:9091
     analysis: http://127.0.0.1:8003/mcp
 ```
@@ -90,7 +89,7 @@ refuses a config that still has either. Keep `permissions_file` outside every di
 the agent and operator endpoints of one stack the same file (an operator endpoint started with
 `mcp.operator_port` gets the agent endpoint's). The file is keyed by `stack_id`, so stacks can share it.
 
-The agent MCP server (`run_llm.py`) takes the same `urls` under `agent:`.
+The workflow server (`run_llm.py`) takes the same `urls` under `agent:`.
 
 ## What the agent endpoint reports
 
@@ -104,7 +103,7 @@ The agent MCP server (`run_llm.py`) takes the same `urls` under `agent:`.
 
 Every listed MCP tool carries `ToolAnnotations` with `readOnlyHint = not acts` and `destructiveHint = acts`.
 
-The agent MCP server (`role: "agent_server"`) reports `urls` and `services.workflows`: every workflow tool it
+The workflow server (`role: "agent_server"`) reports `urls` and `services.workflows`: every workflow tool it
 offers under its own key: `list`, `get`, `run`, `status`, `stop`, `resume`, `answer`, `list_runs`,
 `list_blocks`, `propose`. It reports only what it offers, so there is no `skills` service.
 

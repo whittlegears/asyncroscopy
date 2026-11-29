@@ -276,11 +276,12 @@ class WorkflowServer:
             "can_approve": refusal is None, "why_not": refusal,
         }
 
-    def operator_tools(self) -> list:
-        """The tools a person uses to review, approve and reject workflows. Only the workflow operator endpoint
-        (``agent_mcp_server --endpoint-role operator``) serves them; no agent is given them."""
+    def operator_tools(self, via: str | None = None) -> list:
+        """The tools a person uses to review, approve and reject workflows. Only a workflow operator endpoint (the one
+        the agent server starts, or ``agent_mcp_server --endpoint-role operator``) serves them; no agent is given them.
+        via: the endpoint name kept in each record (default: this server's name)."""
         server = self
-        via = self.mcp.name
+        via = via or self.mcp.name
 
         async def review_workflow(name: str) -> dict:
             """Everything a person needs to decide whether a workflow may run on the real instrument: its status, the
