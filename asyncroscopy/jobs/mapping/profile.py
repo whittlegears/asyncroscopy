@@ -249,8 +249,9 @@ class InstrumentProfile:
         return self.ctx.instrument()
 
     def setting(self, name: str) -> Any:
-        """One of this profile's own settings (declared in ``settings``)."""
-        return self.ctx.settings.profile[name]
+        """One of this profile's own settings (declared in ``settings``); its declared default when the Mapper gave none."""
+        given = self.ctx.settings.profile
+        return given[name] if name in given else self.settings[name].default
 
     def needed_commands(self, plan: dict) -> dict[str, list[str]]:
         """{device address: commands this plan needs on it}; from ``needs`` by default.
@@ -303,6 +304,12 @@ class InstrumentProfile:
     def revisit_seconds(self, revisit: dict) -> float:
         """One revisit image's acquisition time, without the move."""
         return 0.0
+
+    def call_seconds(self, p: dict, revisit: dict | None, tiles: bool = True) -> dict[str, float]:
+        """{what: seconds} of the longest single instrument command of each kind the plan makes (a tile's image, a
+        revisit image, one spectrum), for the plan check against step_timeout_s, the longest the Mapper waits for one.
+        {} when the profile cannot say."""
+        return {}
 
     def costs(self, p: dict, grid: dict, revisit: dict | None, revisits: int, budgets: dict) -> tuple[dict[str, Cost], dict]:
         """({budget name: Cost}, extra estimate fields) for a tiled plan; ``budgets`` are the plan's limits."""

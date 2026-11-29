@@ -94,13 +94,15 @@ class Scope(Commands):
 SCOPE = {"auto_focus": (T.DevVoid, T.DevVoid), "acquire_spectrum": (T.DevString, T.DevString), "get_parameters": (T.DevVoid, T.DevString),
          "acquire_scanned_image": (T.DevVarStringArray, T.DevString), "move_stage": (T.DevVarFloatArray, T.DevVoid),
          "place_beam": (T.DevVarFloatArray, T.DevVoid), "set_screen_current": (T.DevFloat, T.DevVoid),
-         "calibrate_screen_current": (T.DevVoid, T.DevVoid), "blank_beam": (T.DevVoid, T.DevVoid)}
+         "calibrate_screen_current": (T.DevVoid, T.DevVoid), "blank_beam": (T.DevVoid, T.DevVoid),
+         "acquire_scanned_data_advanced": (T.DevVoid, T.DevString), "acquire_camera_image": (T.DevVoid, T.DevString)}
 # The Tango limits each attribute has in the device code (edf0d7e detectors/eds.py, detectors/camera.py,
 # hardware/scan.py, detectors/eels.py); imsize has none.
 DEVICES = {
     "asyncroscopy/eds/default": ("EDS", {}, [attr("exposure_time", T.DevDouble, "s", "1e-06", "100.0")], {"exposure_time": 1.0}),
     "asyncroscopy/camera/default": ("CAMERA", {}, [attr("exposure_time", T.DevDouble, "s", "1e-07", "10.0"), attr("imsize", T.DevLong, "px"),
-                                                   attr("readout_area", T.DevString)], {"exposure_time": 1e-3, "imsize": 1024}),
+                                                   attr("readout_area", T.DevString), attr("frame_combining", T.DevLong, "", "1")],
+                                  {"exposure_time": 1e-3, "imsize": 1024, "frame_combining": 1}),
     "asyncroscopy/scan/default": ("SCAN", {}, [attr("dwell_time", T.DevDouble, "s", "1e-09", "10.0"), attr("imsize", T.DevLong, "px")],
                                   {"dwell_time": 1e-6, "imsize": 1024}),
     "asyncroscopy/eels/default": ("EELS", {"acquire_eels_spectrum": (T.DevVoid, T.DevString), "initialize_eels": (T.DevVoid, T.DevBoolean)},
@@ -109,6 +111,8 @@ DEVICES = {
     "asyncroscopy/instrument/default": ("AutoScriptMicroscope", SCOPE, [], None),
     "asyncroscopy/corrector/default": ("CORRECTOR", {"get_info": (T.DevVoid, T.DevString), "measure_c1a1": (T.DevVoid, T.DevString),
                                                      "correct_aberration": (T.DevString, T.DevString)}, [], {}),
+    # A made-up spectrometer that no acquisition_time estimate names.
+    "lab/spectro9/1": ("Spectro9", {"acquire_counts": (T.DevVoid, T.DevString)}, [], {}),
 }
 
 
@@ -219,18 +223,48 @@ def test_a_scan_whose_settings_cannot_be_read_is_refused(live_bridge, monkeypatc
     assert scope_calls(proxies) == []
 
 
-def test_the_stage_tilts_and_the_beam_position_are_limited_and_a_nan_tilt_passes(live_bridge):
+def test_the_stage_tilts_and_the_beam_position_are_limited_and_a_nan_tilt_is_refused(live_bridge):
     server, proxies = live_bridge
     tools = server.tools["AutoScriptMicroscope"]
     with pytest.raises(ToolError, match=r"element 3.*outside -35\.\.35"):
         tools["move_stage"]([0.0, 0.0, 0.0, 40.0, 0.0])
     with pytest.raises(ToolError, match=r"element 4.*outside -20\.\.20"):
         tools["move_stage"]([0.0, 0.0, 0.0, 0.0, -25.0])
-    tools["move_stage"]([1e-6, 0.0, 0.0, float("nan"), float("nan")])  # the old stage leaves a NaN tilt where it is
+    with pytest.raises(ToolError, match=r"element 3.*not a finite number"):
+        tools["move_stage"]([1e-6, 0.0, 0.0, float("nan"), 0.0])  # Tango refuses NaN in the old STAGE.position write
+    tools["move_stage"]([1e-6, 0.0, 0.0, 2.0, 0.0])
     with pytest.raises(ToolError, match="outside 0..1"):
         tools["place_beam"]([0.5, 1.5])
     assert scope_calls(proxies) == ["move_stage"]
-    assert "beta is not used" in server.registered["AutoScriptMicroscope_move_stage"].description
+    description = server.registered["AutoScriptMicroscope_move_stage"].description
+    assert "beta is not used" in description and "send the current tilt from get_stage" in description
+
+
+def test_a_4d_data_set_is_refused_until_a_camera_frame_time_is_configured(live_bridge):
+    server, proxies = live_bridge
+    with pytest.raises(ToolError, match="time is not bounded here: one camera frame is recorded at each pixel"):
+        server.tools["AutoScriptMicroscope"]["acquire_scanned_data_advanced"]()
+    assert scope_calls(proxies) == []
+
+
+def test_a_camera_image_is_judged_by_exposure_times_frame_combining(live_bridge):
+    server, proxies = live_bridge
+    camera = server.tools["AutoScriptMicroscope"]["acquire_camera_image"]
+    server.tools["CAMERA"]["set_exposure_time"](10.0)
+    settings_of(proxies, "camera")["frame_combining"] = 9  # 90 s
+    camera()
+    settings_of(proxies, "camera")["frame_combining"] = 10  # 100 s
+    with pytest.raises(ToolError, match=r"about 100 s .*CAMERA\.frame_combining 10"):
+        camera()
+    assert scope_calls(proxies) == ["acquire_camera_image"]
+
+
+def test_an_acquisition_no_estimate_names_runs_and_says_its_time_was_not_checked(live_bridge):
+    server, _proxies = live_bridge
+    assert any("acquisition time not checked for Spectro9_acquire_counts" in w for w in server.risk_warnings)
+    assert not any("AutoScriptMicroscope_acquire_scanned_image" in w and "not checked" in w for w in server.risk_warnings)
+    reply = server.tools["Spectro9"]["acquire_counts"]()
+    assert any("acquisition time not checked" in getattr(c, "text", "") for c in reply.content)
 
 
 def test_auto_focus_says_c1a1_and_the_corrector_and_screen_current_are_held(live_bridge):
@@ -238,7 +272,7 @@ def test_auto_focus_says_c1a1_and_the_corrector_and_screen_current_are_held(live
     assert "C1A1" in server.registered["AutoScriptMicroscope_auto_focus"].description
     held = lambda name: server.permissions.entry(name)["needs_approval"]  # noqa: E731
     assert held("CORRECTOR_measure_c1a1") and held("CORRECTOR_correct_aberration") and not held("CORRECTOR_get_info")
-    assert held("AutoScriptMicroscope_set_screen_current") and held("AutoScriptMicroscope_calibrate_screen_current")
+    assert held("AutoScriptMicroscope_set_screen_current") and held("AutoScriptMicroscope_calibrate_screen_current")  # "@stem"
     assert not held("AutoScriptMicroscope_blank_beam") and not held("AutoScriptMicroscope_acquire_scanned_image")
     assert "screen must be inserted" in server.registered["AutoScriptMicroscope_calibrate_screen_current"].description
 
@@ -254,3 +288,27 @@ def test_the_endpoint_serves_the_configs_notes_as_text_and_notes_for_reads_them_
     found = server.memory.notes_for("measure C1A1 and focus")
     assert found["notes"] and all(n["source"] == "spectra300.md" for n in found["notes"] if "C1A1" in n["text"])
     assert "DigitalTwinCorrector" not in found["text"]
+
+
+def test_notes_the_config_names_that_cannot_be_read_are_said_in_notes_for_and_not_seeded_over(live_bridge, monkeypatch, tmp_path):
+    server, _proxies = live_bridge
+    monkeypatch.setenv("ASYNCROSCOPY_AGENT_MEMORY", str(tmp_path / "memory"))
+    empty = tmp_path / "empty.md"
+    empty.write_text("  \n", encoding="utf-8")
+    monkeypatch.setattr(server.config, "instrument_notes", str(empty))
+    found = server.memory.notes_for("focus C1A1")
+    assert "empty.md" in found["problem"] and "the file is empty" in found["problem"]
+    monkeypatch.setattr(server.config, "instrument_notes", str(tmp_path / "gone.md"))
+    found = server.memory.notes_for("focus C1A1")
+    assert "gone.md" in found["problem"] and "FileNotFoundError" in found["problem"]
+    assert not list((tmp_path / "memory").rglob("INSTRUMENT.md"))  # nothing seeded in their place
+
+
+def test_a_mixed_stack_keeps_its_memory_with_the_simulated_ones(live_bridge, monkeypatch):
+    server, proxies = live_bridge
+    assert server.discovery.endpoint_info()["memory_simulated"] is False  # no device says simulated
+    twin = proxies["lab/spectro9/1"]
+    monkeypatch.setattr(twin, "get_property", lambda names: {"simulated": ["true"]}, raising=False)
+    server._memory_simulated = None
+    info = server.discovery.endpoint_info()
+    assert info["simulated"] is False and info["memory_simulated"] is True  # binding still counts it as hardware

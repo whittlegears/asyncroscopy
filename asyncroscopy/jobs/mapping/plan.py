@@ -118,6 +118,20 @@ def plan_budgets(p: dict, profile: InstrumentProfile) -> dict:
     return budgets
 
 
+def check_call_times(profile: InstrumentProfile, p: dict, revisit: dict | None, tiles: bool = True) -> None:
+    """Refuse a plan with one instrument command longer than the Mapper waits for it (step_timeout_s): the Mapper acquires
+    over Tango directly, so the bridge's acquisition-time check never sees these calls, and a call that outlasts its wait
+    fails the job while the instrument goes on acquiring."""
+    calls = profile.call_seconds(p, revisit, tiles)
+    if not calls:  # the profile cannot say how long its commands take
+        return
+    limit = float(profile.ctx.settings.step_timeout_s)
+    too_long = [f"{what} {seconds:.4g} s" for what, seconds in calls.items() if not seconds <= limit]
+    if too_long:
+        raise ValueError(f"one instrument command would take longer than this Mapper waits for it (step_timeout_s {limit:g} s): "
+                         f"{', '.join(too_long)}. Lower imsize, dwell_s or the exposure; nothing was reserved")
+
+
 def check_budgets(budgets: dict, costs: dict[str, Cost], duration_s: float, profile: InstrumentProfile) -> dict | None:
     """Refuse a plan over any budget it gives (every profile can budget time_s); what each budgeted cost comes to."""
     if not budgets:
@@ -205,6 +219,7 @@ def _resolve_tiles(plan: dict, profile: InstrumentProfile, env: PlanEnvironment)
     stitch = bool(p["stitch"] and env.analysis)
     regions = int(p["find_regions"]) if stitch else 0
     revisits = regions if revisit else 0
+    check_call_times(profile, p, revisit if revisits else None)
     budgets = plan_budgets(p, profile)
     costs, extra = profile.costs(p, grid, revisit, revisits, budgets)
     revisit_s = revisits * (float(env.estimate_move_s) + (profile.revisit_seconds(revisit) if revisit else 0.0))
@@ -266,6 +281,7 @@ def _resolve_revisit_only(plan: dict, profile: InstrumentProfile, env: PlanEnvir
         box = p.get("box_m") or list(info["stage_box_m"])
         count = int(revisit.get("top_k", 3))
     x_min, x_max, y_min, y_max = (float(v) for v in box)
+    check_call_times(profile, p, revisit, tiles=False)
     budgets = plan_budgets(p, profile)
     costs, extra = profile.revisit_only_costs(p, revisit, count, budgets)
     duration = count * (float(env.estimate_move_s) + profile.revisit_seconds(revisit))

@@ -401,13 +401,11 @@ def argument_problem(arguments: dict, hint: dict) -> str | None:
                 continue
             low, high = (_per_element(arg.get(k), len(values))[i] for k in ("min", "max"))
             # NaN is in no range. ``finite: true`` (one, or one per element) refuses NaN and infinity without a range: an
-            # older server can send them on to the hardware as a position. ``finite: false``, said for an element, lets
-            # NaN through its range: the device takes it as "leave this axis where it is".
-            finite = _per_element(arg.get("finite"), len(values))[i]
-            if finite is True and not math.isfinite(item):
+            # older server can send them on to the hardware as a position.
+            finite = _per_element(arg.get("finite"), len(values))[i] is True
+            if finite and not math.isfinite(item):
                 return f"{label}{f' (element {i})' if isinstance(value, list) else ''} {item!r} is not a finite number"
-            nan_refused = math.isnan(item) and finite is not False
-            if (_is_number(low) or _is_number(high)) and nan_refused or _is_number(low) and item < low or _is_number(high) and item > high:
+            if (_is_number(low) or _is_number(high)) and math.isnan(item) or _is_number(low) and item < low or _is_number(high) and item > high:
                 where = f" (element {i})" if isinstance(value, list) else ""
                 return f"{label}{where} {item!r} is outside {low if low is not None else ''}..{high if high is not None else ''}"
     return None

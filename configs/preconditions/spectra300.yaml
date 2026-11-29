@@ -27,10 +27,11 @@ argument_hints:
   # The old AutoScriptSTAGE._write_position (06937bd and edf0d7e stage_autoscript.py) sends a NaN x, y or z to
   # absolute_move, so x, y, z must be finite; their ranges are not known here. move_stage writes STAGE.position, which
   # has no Tango limits (edf0d7e hardware/stage.py:34-41); only the STAGE alpha and beta attributes have them, -35..35
-  # and -20..20 degrees (stage.py:73-91), so the same limits are given to the tilt elements here. finite false on the
-  # tilts lets a NaN tilt through, which the old stage leaves where it is. These are the device code's limits, not the
-  # holder's: narrow them when the holder's are known.
-  AutoScriptMicroscope.move_stage: {args: [{name: position, elements: [x, y, z, alpha, beta], units: [m, m, m, deg, deg], finite: [true, true, true, false, false],
+  # and -20..20 degrees (stage.py:73-91), so the same limits are given to the tilt elements here. Every element must be
+  # finite: Tango refuses a NaN in the STAGE.position write, so the old server cannot leave a tilt where it is (send the
+  # current tilt from get_stage). These are the device code's limits, not the holder's: narrow them when the holder's
+  # are known.
+  AutoScriptMicroscope.move_stage: {args: [{name: position, elements: [x, y, z, alpha, beta], units: [m, m, m, deg, deg], finite: true,
                                            min: [null, null, null, -35, -20], max: [null, null, null, 35, 20]}]}
   # place_beam takes relative scan coordinates 0 to 1 (edf0d7e electron_microscope.py) and the old server checks none.
   AutoScriptMicroscope.place_beam: {args: [{name: position, elements: [x, y], min: 0, max: 1}]}
@@ -45,8 +46,10 @@ argument_hints:
 
 # Every endpoint refuses an acquisition whose time, estimated from the settings it acquires with (read from the devices
 # at call time), is over the limit: the bridge would stop waiting while the instrument goes on scanning or exposing, and
-# a stop sent then may wait behind the acquisition. limit_s is left out: the limit is 0.8 of the endpoint's
-# command_timeout_s (96 s at 120 s). Each estimate is a product of numbers and Class.attribute settings.
+# a stop sent then may wait behind the acquisition. limit_s is left out, so the limit is a share of each endpoint's
+# command_timeout_s (preconditions.DEFAULT_TIMEOUT_SHARE). Each estimate is a product of numbers and Class.attribute
+# settings, or refuse: <why> for an acquisition whose time no setting bounds. An acquisition no estimate names runs with
+# "acquisition time not checked" in its reply, and the endpoint says so at startup.
 acquisition_time:
   estimates:
     # The older microscope server scans imsize x imsize pixels at dwell_time each (edf0d7e auto_script.py
@@ -55,15 +58,27 @@ acquisition_time:
     AutoScriptMicroscope.acquire_scanned_image:
       product: [SCAN.imsize, SCAN.imsize, SCAN.dwell_time]
       what: imsize x imsize x dwell_time, the pixel time alone
+    # A 4D data set records one BM-Ceta camera frame at each scan pixel (edf0d7e auto_script.py
+    # _acquire_scanned_data_advanced, StemDataSettings with the camera as detector), so a pixel takes at least the
+    # camera's frame time, not dwell_time: imsize x imsize x dwell_time would be short by orders of magnitude. No setting
+    # here gives that frame time, so it is refused until a measured per-frame time is configured as a product.
     AutoScriptMicroscope.acquire_scanned_data_advanced:
-      product: [SCAN.imsize, SCAN.imsize, SCAN.dwell_time]
-      what: imsize x imsize x dwell_time, the pixel time alone
+      refuse: one camera frame is recorded at each pixel, and no measured camera frame time is configured to bound imsize x imsize frames
     # The EDS exposure is live time (edf0d7e auto_script.py _acquire_spectrum, ExposureTimeType.LIVE_TIME); real time is
     # live time / (1 - dead-time fraction). The factor 2 assumes a dead time of at most 50 %: an assumption, not a value
     # measured on this instrument. Set it from the instrument's dead time.
     AutoScriptMicroscope.acquire_spectrum:
       product: [EDS.exposure_time, 2]
       what: 2 x the EDS live time, assuming at most 50 % dead time
+    # The camera image takes the CAMERA device's exposure_time with frame_combining sub-frames (edf0d7e auto_script.py
+    # _acquire_camera_image, CameraAcquisitionSettings). AutoScript 1.17 says only that frame_combining is "the number of
+    # sub-frames the camera will combine (Ceta only)", not whether exposure_time is per sub-frame or for the whole
+    # image, so the product takes the longer case. frame_combining has a minimum of 1 and no maximum in the device code
+    # (detectors/camera.py) and is not an agent tool: its value is read at call time, so the estimate is bounded by what
+    # the device holds, and an unreadable value refuses the image.
+    AutoScriptMicroscope.acquire_camera_image:
+      product: [CAMERA.exposure_time, CAMERA.frame_combining]
+      what: exposure_time x frame_combining, the longer reading of the camera exposure
     # exposure_time x number_of_frames, the counting time alone (edf0d7e detectors/eels_gatan.py get_eels_spectrum).
     EELS.acquire_eels_spectrum:
       product: [EELS.exposure_time, EELS.number_of_frames]

@@ -103,6 +103,9 @@ class Discovery:
             "stack_id": server.stack_id,
             # Draft workflows only run where this is true.
             "simulated": simulated,
+            # Whether the agent memory keeps this stack's notes and lessons with the simulated ones: any device says
+            # simulated true, so a mixed twin never writes into a real instrument's folder.
+            "memory_simulated": server.memory_simulated(),
             # The instrument notes this stack's config names (mcp.instrument_notes), as {source, text}: agents read this
             # text in place of notes seeded for the stack; None when it names none.
             "instrument_notes": server.memory.instrument_notes(),

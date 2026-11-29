@@ -80,6 +80,13 @@ class STEMProfile(ScanningBeamProfile):
             return float(p["eds_exposure_s"]) * int(p["eds_map_points"]) ** 2
         return 0.0
 
+    def _extra_call_seconds(self, p: dict) -> dict[str, float]:
+        """An EDS point, and each point of an EDS map taken point by point, is one acquire_spectrum of eds_exposure_s.
+        A native spectrum image gets its own longer timeout (``_spectrum_map``)."""
+        if "eds_point" in p["per_tile"] or "eds_map" in p["per_tile"]:
+            return {"one EDS spectrum (eds_exposure_s)": float(p["eds_exposure_s"])}
+        return {}
+
     def _spectra_dose(self, p, current, fov, exposures):
         return eds_dose(current, float(p["eds_exposure_s"]), EDS_DOSE_SPREAD_M, p["per_tile"], int(p["eds_map_points"]), fov, exposures)
 

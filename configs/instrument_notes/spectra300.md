@@ -18,12 +18,12 @@ Notes for agents on the real Spectra 300, named by mcp.instrument_notes in confi
 
 - EDS spectrum counts grow with the EDS exposure_time, which is live time (set_exposure_time on the EDS device, 1e-6 to 100 s).
 - A scanned image takes at least imsize x imsize x dwell_time. Image sizes are the AutoScript presets 128, 256, 512, 1024, 2048, 4096.
-- One device command may take at most the bridge's command_timeout_s (endpoint_info). The bridge refuses a scanned image, an EDS spectrum or an EELS spectrum whose estimated time is over 0.8 of it; lower imsize, dwell_time or the exposure first.
+- One device command may take at most the bridge's command_timeout_s (endpoint_info). The bridge refuses a scanned image, a camera image, an EDS spectrum or an EELS spectrum whose estimated time is over its limit, a share of command_timeout_s (or limit_s when the stack sets one); lower imsize, dwell_time or the exposure first. It refuses a 4D data set (acquire_scanned_data_advanced) until a camera frame time is configured.
 
 ## Limits
 
 - move_stage takes alpha -35 to 35 and beta -20 to 20 degrees: the bridge applies the stage device's tilt attribute limits, because the position move_stage writes has none. These are the device code's limits, not the holder's. x, y and z have no limit in the server.
-- Without a double-tilt holder, move_stage does not use beta.
+- move_stage takes numbers only: to keep a tilt, send the current tilt from get_stage. Without a double-tilt holder it does not use beta.
 - set_screen_current and calibrate_screen_current wait for a person's approval: they move the monochromator focus.
 - The field of view limit 1e-9 to 1e-4 m is the bridge's (configs/preconditions/spectra300.yaml), not the instrument's.
 

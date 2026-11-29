@@ -95,6 +95,8 @@ async def make_graph(config: dict | None = None) -> CompiledStateGraph:
     extra = (SEARCH_RULE if {"find_tools", "call_tool"} <= names else "") + (stem_rules if stem else "")
     prompt = template.replace("{skills}", "").replace("{extra}", extra).replace("{readers}", readers)
     memory = await asyncio.to_thread(Memory.from_env, info)  # this stack's notes only, never a twin's for a real instrument
+    if memory.notes_problem:
+        print(f"[agents] the instrument notes {memory.notes_source} the endpoint names were not read: {memory.notes_problem}")
     catalog = await agent_config.catalog()
     # The first run on a stack writes its notes from its tools (never over a person's edits), as the team does.
     await asyncio.to_thread(memory.seed_instrument, catalog, stem)

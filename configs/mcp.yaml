@@ -39,10 +39,11 @@ mcp:
     DigitalTwinCorrector: ["@high"]
     # Every other aberration corrector, whatever its class is called (the microscope's older server calls it CORRECTOR).
     "@corrector": ["@high"]
-    # The older microscope server's screen-current commands (edf0d7e auto_script.py): set_screen_current sets the
-    # monochromator focus from a degree-11 fit with no clamp to the calibrated range, and calibrate_screen_current steps
-    # the focus and leaves it moved if a step fails. Named as Class.command so no other command of the class is held.
-    "*": [AutoScriptMicroscope.set_screen_current, AutoScriptMicroscope.calibrate_screen_current]
+    # The screen-current commands of every electron microscope, whatever its class is called: the older server
+    # (edf0d7e auto_script.py) sets the monochromator focus from a degree-11 fit with no clamp to the calibrated range,
+    # and its calibration steps the focus and leaves it moved if a step fails. Keyed by the device kind, not the class:
+    # a class key must hold every high-risk command of that class (tests/agents/test_agent_configs.py).
+    "@stem": [set_screen_current, calibrate_screen_current]
   permissions_file: outputs/permissions/permissions.json
   approval_ttl_s: 600
   include_only_functions: []

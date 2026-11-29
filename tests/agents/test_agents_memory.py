@@ -228,6 +228,13 @@ def test_notes_lessons_and_pages_follow_the_stack_a_twins_never_reach_a_real_ins
     assert capsys.readouterr().err.count("belong to no stack") == 1
 
 
+def test_a_stack_with_any_simulated_device_keeps_its_memory_with_the_simulated_ones(memory):
+    mixed = memory.scoped({"stack_id": "tango://localhost:9094", "simulated": False, "memory_simulated": True})
+    real = memory.scoped({"stack_id": "tango://localhost:9094", "simulated": False, "memory_simulated": False})
+    assert mixed.simulated and not real.simulated and mixed.stack_dir != real.stack_dir
+    assert mixed.stack_dir.name.startswith("simulated_") and real.stack_dir.name.startswith("hardware_")
+
+
 def test_the_notes_text_a_stacks_endpoint_serves_is_read_in_place_of_seeded_ones(memory, capsys):
     from asyncroscopy.agents import memory as memory_module
 

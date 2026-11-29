@@ -258,6 +258,7 @@ class MCPServer:
                            self.capabilities]
         self.add_interceptor(ReadBack(self))  # a setting is read back after the call that set it
         self._simulated: bool | None = None
+        self._memory_simulated: bool | None = None
         self.auth = endpoint_auth.attach(self, auth)  # None without mcp.auth
         self.permissions.attach()
         self.add_interceptor(TimedOut(self.command_timeout_s))
@@ -282,6 +283,14 @@ class MCPServer:
             devices = [d for prefix, d in self.devices.items() if prefix in acting]
             self._simulated = bool(devices) and all(_says_simulated(d.proxy) for d in devices)
         return bool(self._simulated)
+
+    def memory_simulated(self) -> bool:
+        """Whether the agent memory counts this stack as simulated: any device says simulated true. A mixed twin's
+        notes and lessons then never go into the hardware folder; ``stack_simulated`` keeps the stricter rule for
+        safety (binding, approvals)."""
+        if self._memory_simulated is None:
+            self._memory_simulated = self.stack_simulated() or any(_says_simulated(d.proxy) for d in self.devices.values())
+        return bool(self._memory_simulated)
 
     @property
     def command_timeout_s(self) -> float:
@@ -727,6 +736,10 @@ class MCPServer:
         tools = {f"{t.dev_class}.{t.command}".lower() for t in devices} | {t.name.lower() for t in devices}
         found += [f"description for {key!r} matches no tool; write it as Class.command or a tool name such as {example}"
                   for key in self.descriptions if key not in tools]
+        unchecked = self.acquisition_time_check.unchecked()
+        if unchecked:
+            found.append(f"acquisition time not checked for {', '.join(unchecked)}: no acquisition_time estimate in the stack's "
+                         "preconditions names them, so the bridge may stop waiting while one still acquires")
         self.risk_warnings = found
         for line in found + self.discovery_warnings:
             print(f"[safety] {line}")

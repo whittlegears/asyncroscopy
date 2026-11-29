@@ -84,9 +84,10 @@ def _slug(text: str, limit: int = 40) -> str:
 class Memory:
     root: Path
     stack: str | None = None  # the endpoint's stack_id; None: a caller that knows no stack
-    simulated: bool = False  # the endpoint's simulated: a twin's notes are kept apart from a real instrument's
+    simulated: bool = False  # kept with the simulated stacks (endpoint_info memory_simulated): apart from a real instrument's
     notes_source: str | None = None  # the name of the notes the stack's MCP config names (endpoint_info instrument_notes)
-    notes_text: str | None = None  # their text, as the endpoint served it
+    notes_text: str | None = None  # their text, as the endpoint served it; None when it served none or could not read them
+    notes_problem: str | None = None  # why the named notes give no text (unreadable, empty)
 
     @classmethod
     def from_env(cls, info: Mapping | None = None) -> Memory:
@@ -94,15 +95,17 @@ class Memory:
         return cls(memory_dir()).scoped(info)
 
     def scoped(self, info: Mapping | None) -> Memory:
-        """This memory for the stack that ``info`` (an endpoint_info reply, or {stack_id, simulated, instrument_notes})
-        names; unchanged when it names none."""
+        """This memory for the stack that ``info`` (an endpoint_info reply, or {stack_id, simulated, memory_simulated,
+        instrument_notes}) names; unchanged when it names none. The stack is kept with the simulated ones when any of
+        its devices says simulated (``memory_simulated``), so a mixed twin never writes into a real instrument's folder."""
         if not isinstance(info, Mapping) or not info.get("stack_id"):
             return self
-        named = info.get("instrument_notes")
-        named = named if isinstance(named, Mapping) and str(named.get("text") or "").strip() else {}
-        return replace(self, stack=str(info["stack_id"]), simulated=info.get("simulated") is True,
+        named = info.get("instrument_notes") if isinstance(info.get("instrument_notes"), Mapping) else None
+        text = str(named.get("text") or "") if named else ""
+        problem = (str(named.get("problem") or "") or ("" if text.strip() else "the file is empty")) if named else ""
+        return replace(self, stack=str(info["stack_id"]), simulated=info.get("simulated") is True or info.get("memory_simulated") is True,
                        notes_source=str(named.get("source") or "instrument notes") if named else None,
-                       notes_text=str(named["text"]) if named else None)
+                       notes_text=text if named and not problem else None, notes_problem=problem or None)
 
     @property
     def stack_dir(self) -> Path:
@@ -130,8 +133,28 @@ class Memory:
         return [p for p in (self.root / "INSTRUMENT.md", self.root / "LESSONS.md", self.root / "experiments") if p.exists()]
 
     def has_named_notes(self) -> bool:
-        """Whether the stack's config, or $ASYNCROSCOPY_INSTRUMENT_NOTES, names notes: none are seeded then."""
-        return self.notes_text is not None or self.shared_instrument_file() is not None
+        """Whether the stack's config, or $ASYNCROSCOPY_INSTRUMENT_NOTES, names notes: none are seeded then, even when
+        the named ones cannot be read (``notes_problem`` says why), so a fault is shown and not covered by seeded notes."""
+        return self.notes_source is not None or self.shared_instrument_file() is not None
+
+    def stack_dirs(self) -> list[Path]:
+        """Every stack folder this memory folder has."""
+        return sorted(d for d in (self.root / "stacks").glob("*") if d.is_dir())
+
+    def adopt_unscoped(self) -> list[Path]:
+        """Move the top-level INSTRUMENT.md, LESSONS.md and experiments/ into this stack's folder; returns what moved.
+        Refuses, moving nothing, when the stack is unknown or its folder already has one of them."""
+        if self.stack is None:
+            raise ValueError("name the stack (its stack_id) to adopt the notes into")
+        pairs = [(self.root / n, self.stack_dir / n) for n in ("INSTRUMENT.md", "LESSONS.md", "experiments") if (self.root / n).exists()]
+        taken = [str(target) for _source, target in pairs if target.exists()]
+        if taken:
+            raise ValueError(f"this stack already has {', '.join(taken)}: merge by hand; nothing was moved")
+        with _WRITE_LOCK:
+            self.stack_dir.mkdir(parents=True, exist_ok=True)
+            for source, target in pairs:
+                os.replace(source, target)
+        return [target for _source, target in pairs]
 
     def _say_unscoped(self) -> None:
         """Once per process and folder: what at the top of the folder this stack does not read."""

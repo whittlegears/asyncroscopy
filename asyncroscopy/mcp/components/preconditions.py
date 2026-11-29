@@ -14,7 +14,9 @@
   product of numbers and device settings ("Class.attribute", read from the device at call time), such as
   imsize x imsize x dwell_time. Over ``acquisition_time.limit_s`` (default: ``DEFAULT_TIMEOUT_SHARE`` of the bridge's
   command timeout) the call is refused: the bridge would stop waiting while the instrument goes on exposing. A
-  setting that cannot be read refuses the call too, since its time is then unknown.
+  setting that cannot be read refuses the call too, since its time is then unknown, and so does an estimate that is
+  ``refuse: <why>`` (a time no setting bounds). Once an endpoint has estimates, an acquisition (``acquire.*``) that
+  none names is said at startup and its reply says "acquisition time not checked".
 
 All run on every endpoint role. An endpoint that must acquire with a blocked path (a dark frame on purpose) gets
 its own preconditions with ``blocked_when: {}``.
@@ -64,7 +66,7 @@ def _number(value: Any) -> bool:
 
 def check_acquisition_time(raw: Any) -> dict:
     """The config's acquisition_time, checked: {"limit_s": seconds or None, "estimates": {"Class.command" or tool glob:
-    {"product": [number or "Class.attribute", ...], "what": text}}}; None or {} gives no estimates."""
+    {"product": [number or "Class.attribute", ...], "what": text} or {"refuse": why}}}; None or {} gives no estimates."""
     raw = {} if raw is None else raw
     if not isinstance(raw, dict) or set(raw) - {"limit_s", "estimates"}:
         raise ValueError(f"acquisition_time takes limit_s and estimates, got {raw!r}")
@@ -73,6 +75,9 @@ def check_acquisition_time(raw: Any) -> dict:
         raise ValueError(f"acquisition_time.limit_s is a number of seconds over 0, got {limit!r}")
     estimates = {}
     for pattern, rule in (raw.get("estimates") or {}).items():
+        if isinstance(rule, dict) and set(rule) == {"refuse"} and str(rule["refuse"]).strip():
+            estimates[str(pattern)] = {"refuse": str(rule["refuse"]).strip()}
+            continue
         product = rule.get("product") if isinstance(rule, dict) else None
         if not isinstance(product, list) or not product or not all(_number(f) or (isinstance(f, str) and f.count(".") == 1) for f in product):
             raise ValueError(f"acquisition_time.estimates[{pattern!r}].product is a list of numbers and Class.attribute names, got {product!r}")
@@ -248,6 +253,9 @@ class AcquisitionTimeCheck(Interceptor):
         for pattern, rule in self.estimates.items():
             if not _matches(self.server, call.tool, [pattern]):
                 continue
+            if "refuse" in rule:
+                raise ToolError(f"{call.tool.name} refused: its time is not bounded here: {rule['refuse']} "
+                                "(acquisition_time in the stack's preconditions); nothing acquired")
             try:
                 seconds, parts = self.estimate(rule)
             except Exception as exc:
@@ -260,11 +268,43 @@ class AcquisitionTimeCheck(Interceptor):
         return None
 
 
+    def unchecked(self) -> list[str]:
+        """The acquisitions (an ``acquire.*`` role) no estimate names, on an endpoint that has estimates."""
+        if not self.estimates:
+            return []
+        return sorted(t.name for t in self.server.descriptors.values()
+                      if not t.native and t.action_role.startswith("acquire.") and not any(_matches(self.server, t, [p]) for p in self.estimates))
+
+
+class UncheckedTimeNote(Interceptor):
+    """Tells the caller, in the reply, that an acquisition's time was not checked. Its after_call runs after the preview (10)."""
+
+    order = 9
+
+    def __init__(self, check: AcquisitionTimeCheck) -> None:
+        self.check = check
+
+    def applies(self, tool: ToolDescriptor) -> bool:
+        return bool(self.check.estimates) and not tool.native and tool.action_role.startswith("acquire.") and not self.check.applies(tool)
+
+    def after_call(self, call: Call, result: Any) -> Any:
+        text = TextContent(type="text", text="acquisition time not checked: no acquisition_time estimate names this tool")
+        if isinstance(result, ToolResult):
+            result.content.append(text)
+            return result
+        if isinstance(result, str):
+            return ToolResult(content=[TextContent(type="text", text=result), text], structured_content={"result": result})
+        return result
+
+
 def register(server: MCPServer, beam_path: dict, acquisition_time: dict | None = None) -> ArgumentCheck:
     """The checks, on every endpoint role; returns the argument check for the permissions gate."""
     arguments = ArgumentCheck(server)
     server.add_interceptor(arguments)
-    server.add_interceptor(AcquisitionTimeCheck(server, acquisition_time or {}))
+    timing = AcquisitionTimeCheck(server, acquisition_time or {})
+    server.acquisition_time_check = timing
+    server.add_interceptor(timing)
+    server.add_interceptor(UncheckedTimeNote(timing))
     beam = BeamPathCheck(server, beam_path)
     server.add_interceptor(beam)
     server.add_interceptor(UncheckedNote(beam))

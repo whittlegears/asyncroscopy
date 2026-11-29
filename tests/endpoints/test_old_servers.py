@@ -188,9 +188,14 @@ def test_the_microscope_config_refuses_a_bad_field_of_view_and_a_nan_position(mo
             tools["set_fov"](bad)
     with pytest.raises(ToolError, match=r"element 0.*not a finite number"):
         tools["move_stage"]([math.nan, 0.0, 0.0, math.nan, math.nan])
-    assert device.fov == 2e-8 and device.moves == []  # neither reached the device
+    # Tango refuses a NaN in the old server's STAGE.position write, so a NaN tilt is refused here too.
+    with pytest.raises(ToolError, match=r"element 3.*not a finite number"):
+        tools["move_stage"]([1e-6, 0.0, 0.0, math.nan, math.nan])
+    with pytest.raises(ToolError, match=r"element 3.*outside -35\.\.35"):
+        tools["move_stage"]([1e-6, 0.0, 0.0, 40.0, 0.0])  # the STAGE alpha attribute's limits
+    assert device.fov == 2e-8 and device.moves == []  # none reached the device
     tools["set_fov"](5e-8)
-    tools["move_stage"]([1e-6, 0.0, 0.0, math.nan, math.nan])  # a NaN tilt leaves the tilt in place on the old stage
+    tools["move_stage"]([1e-6, 0.0, 0.0, 2.0, 0.0])  # the current tilt sent back keeps it
     assert device.fov == 5e-8 and len(device.moves) == 1
 
 
