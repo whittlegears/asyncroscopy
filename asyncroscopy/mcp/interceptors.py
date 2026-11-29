@@ -44,11 +44,13 @@ class Call:
     call_args: tuple  # what the device command gets
     caller: str | None = None
     run: str | None = None
+    scope: str = ""  # the calling client (MCPServer.client_scope): its run, else its MCP session; "" when unknown
     started: float = field(default_factory=time.time)
     t0: float = field(default_factory=time.perf_counter)
     trace: dict[str, Any] = field(default_factory=dict)  # fields every trace event of this call carries
     context: dict[str, Any] = field(default_factory=dict)  # what one interceptor leaves for a later one
     reply: Any = None  # the device's reply as logged
+    error: Exception | None = None  # what the command or an after_call raised, before an on_error replaced it
 
     def duration_s(self) -> float:
         return time.perf_counter() - self.t0
@@ -56,7 +58,7 @@ class Call:
 
 class Interceptor:
     """Base class: does nothing, applies to every tool. ``order`` places it in the list (lowest first):
-    10 the preview, 20 logging and the trace, 30 job checks,
+    10 the preview, 18 same-role alternatives, 20 logging and the trace, 30 job checks,
     50 job stamping after it, 60 the token subject."""
 
     order = 100
@@ -113,7 +115,7 @@ def run_call(call: Call, interceptors: list[Interceptor], invoke: Callable[[tupl
         for interceptor in reversed(interceptors):
             result = interceptor.after_call(call, result)
     except Exception as exc:
-        raised: Exception = exc
+        call.error = raised = exc
         for interceptor in reversed(interceptors):
             raised = interceptor.on_error(call, raised) or raised
         if raised is exc:

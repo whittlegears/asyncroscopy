@@ -29,6 +29,7 @@ from tango.server import attribute, device_property
 
 from asyncroscopy.instruments.scanning_beam import BEAM_ADDRESSES, ScanningBeamInstrument, check_scan, hardware_call, refuses, unsupported
 from asyncroscopy.utils.commands import command
+from asyncroscopy.core.names import UNKNOWN_DETECTOR
 
 # The base connects these detector and sub-device proxies. Each name maps to the device property that holds its address.
 DETECTOR_ADDRESSES = {
@@ -192,7 +193,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         proxy = self._detector_proxies.get(detector_name) if detector_name in SPECTRUM_DETECTORS else None
         if proxy is None:
             tango.Except.throw_exception(
-                'UnknownDetector',
+                UNKNOWN_DETECTOR,
                 f"No spectrum detector named '{detector_name}'. Spectrum detectors here: {self._spectrum_detector_names()}. "
                 "For a scanned image (haadf, bf, adf, se) use acquire_scanned_image.",
                 'acquire_spectrum()',
@@ -209,8 +210,8 @@ class ElectronMicroscope(ScanningBeamInstrument):
             raise ValueError(f"points must be between 2 and {int(self.max_spectrum_image_points)}, got {points}")
         proxy = self._detector_proxies.get("eds")
         if proxy is None:
-            tango.Except.throw_exception('UnknownDetector', f"No spectrum detector named 'eds'. Spectrum detectors here: {self._spectrum_detector_names()}.", 'acquire_spectrum_image()')
-        return self._acquire_spectrum_image(points, proxy.exposure_time)
+            tango.Except.throw_exception(UNKNOWN_DETECTOR, f"No spectrum detector named 'eds'. Spectrum detectors here: {self._spectrum_detector_names()}.", 'acquire_spectrum_image()')
+        return self.remember_frame(self._acquire_spectrum_image(points, proxy.exposure_time), [0.0, 0.0, 1.0, 1.0], points)  # it scans the whole field
 
     @command(dtype_out=str, risk="high", role="acquire.other", routine=True)
     @hardware_call(acquires=True)
@@ -218,7 +219,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         """Trigger an advanced 4D scanned data acquisition with the Ceta camera."""
         scan = self._detector_proxies.get('scan')
         region = list(check_scan(scan.imsize, scan.dwell_time, list(scan.scan_region)))  # refused here, before the instrument
-        return self._acquire_scanned_data_advanced(scan.imsize, scan.dwell_time, 'BM-Ceta', region)
+        return self.remember_frame(self._acquire_scanned_data_advanced(scan.imsize, scan.dwell_time, 'BM-Ceta', region), region, scan.imsize)
 
     @command(dtype_out=str, risk="high", role="acquire.image")
     @hardware_call(acquires=True)

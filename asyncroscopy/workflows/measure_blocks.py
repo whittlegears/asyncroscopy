@@ -11,7 +11,7 @@ from __future__ import annotations
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
 
 from .blocks import Block, BlockContext, BlockFailed, register_block
-from .shipped_blocks import _numbers
+from .shipped_blocks import _move_rest, _stage_reading
 
 PEAKS_CUT = "data (sums"  # a spectrum's text goes on to its channel table, which crowds the peaks out of a small model's view
 PEAKS_CHARS = 3000
@@ -35,10 +35,10 @@ def _checked(reply, tool: str) -> dict:
 
 
 async def _move_to(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
-    stage = _numbers(await ctx.call("*_get_stage"), 5, "the stage position")
+    stage = _stage_reading(await ctx.call("*_get_stage"))
     x, y = float(args["x_m"]), float(args["y_m"])
-    await ctx.call("*_move_stage", {"position": [x, y, *stage[2:5]]})
-    return {"xy_m": [x, y], "from_xy_m": stage[:2], "stage_rest": stage[2:5]}
+    await ctx.call("*_move_stage", {"position": [x, y, *await _move_rest(ctx, stage[2:5])]})
+    return {"xy_m": [x, y], "from_xy_m": stage[:2], "stage_rest": stage[2:5]}  # an unknown tilt stays None (null)
 
 
 register_block(Block(
@@ -144,7 +144,7 @@ async def _spectrum_at(ctx: BlockContext, args: dict, previous: dict | None) -> 
     if not isinstance(arguments, dict):
         raise BlockFailed(f"arguments must be a mapping of the tool's arguments, not {str(arguments)[:200]}")
     try:
-        await ctx.call("*_place_beam_at", {"position": [x, y]})
+        await ctx.call("*_place_beam_at", {"position": [x, y]})  # place first, so the beam does not dwell where it was
         await ctx.call("*_unblank_beam")
         result = await ctx.call(str(args["tool"]), arguments)
     finally:

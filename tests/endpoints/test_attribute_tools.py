@@ -5,10 +5,12 @@ The EELS device is the 06937bd interface the microscope still runs (tests/fake_g
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import tango
+import yaml
 from fastmcp import Client
 from tango import AttrDataFormat, AttrWriteType, CmdArgType
 from tiled.client import from_uri
@@ -144,7 +146,9 @@ def test_the_config_describes_what_the_old_device_does_not_and_warns_of_a_key_fo
 
 
 def test_the_spectrum_tool_says_what_it_takes_and_that_initialize_eels_sets_spectroscopy_mode(bridge):
-    description = asyncio.run(tools_of(bridge()))["EELS_acquire_eels_spectrum"].description
+    # The 06937bd device serves no action_hints, so the bridge adds no local docs: the stack's mcp.descriptions say it.
+    shipped = yaml.safe_load((Path(__file__).parents[2] / "configs" / "mcp.yaml").read_text(encoding="utf-8"))["mcp"]["descriptions"]
+    description = asyncio.run(tools_of(bridge(descriptions=shipped)))["EELS_acquire_eels_spectrum"].description
     assert "exposure_time and number_of_frames" in description and "initialize_eels" in description
     assert "stop" not in description  # the 06937bd device has no stop hold
 

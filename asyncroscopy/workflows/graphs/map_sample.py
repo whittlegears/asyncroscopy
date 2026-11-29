@@ -13,8 +13,13 @@ Level 0 covers ``size_m`` at ``fov_m``. Each deeper level covers the same square
 times smaller, and every level is stitched into its own map. Tiles are reached by image shift; when the square is
 wider than the image shift reaches, the stage moves between groups of tiles. Each tile is checked against the
 one before it where the two overlap (not the first tile after a stage move), and a tile that does not fit gets
-a bridging image. A tile with no signal stops the map when the beam path is blocked, and is noted otherwise
-(vacuum, a hole). After the instrument is back home, every level's map is saved as a file in the run's folder;
+a bridging image.
+The no-signal check runs only when a dark_std is set (the input, or the stack's ASYNCROSCOPY_DARK_STD; unset by
+default), and only on the detectors that have one.
+A tile with no signal stops the map when the beam path is blocked, and is noted when every reading of the path is
+open (vacuum, a hole). On an instrument that does not report every reading (AutoScript reports no screen), the map
+stops after dark_in_a_row dark images in a row instead.
+After the instrument is back home, every level's map is saved as a file in the run's folder;
 a failed save is a note.
 
 The inner loop is ``tile -> eds -> eels``. ``tile`` takes up to ``batch`` tiles a visit and stops early at a

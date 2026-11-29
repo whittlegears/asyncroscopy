@@ -27,7 +27,9 @@ outcome = {}
 
 def attempt(func: Callable[..., Any], *args: Any) -> Any:
     try:
-        return func(*args)
+        reply = func(*args)
+        # A setter's reply carries its read-back note; structured_content keeps the device's result alone.
+        return reply.structured_content["result"] if hasattr(reply, "structured_content") else reply
     except Exception as exc:
         return f"error: {exc}"
 

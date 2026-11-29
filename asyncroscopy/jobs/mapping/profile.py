@@ -54,6 +54,7 @@ import tango
 
 from asyncroscopy.data.data_reader import read_acquisition, read_rows
 from asyncroscopy.registry import Registry
+from asyncroscopy.core.names import UNSUPPORTED_COMMAND
 
 # Plan fields every profile takes.
 GENERIC_PLAN_FIELDS = frozenset({
@@ -204,7 +205,7 @@ class MapContext:
             time.sleep(STAGE_POLL_S)
 
 
-ARRIVAL_ONLY_REASONS = frozenset({"UnsupportedCommand", "API_AttrNotFound"})
+ARRIVAL_ONLY_REASONS = frozenset({UNSUPPORTED_COMMAND, "API_AttrNotFound"})
 
 
 def returns_on_arrival(error: tango.DevFailed) -> bool:

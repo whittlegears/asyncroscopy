@@ -28,7 +28,8 @@ import math
 from dataclasses import dataclass
 
 DEFAULT_MAX_BEAM_CURRENT_AGE_S = 900.0
-# The get_parameters readings on the beam's path to a scanning detector: the value that lets the beam through
+# The map signal check (beam_path_shut, beam_path_open; not a refusal before a command): the get_parameters
+# readings on the beam's path to a scanning detector: the value that lets the beam through
 # (AutoScript's words, compared without case) and what to say when another value is read. Any other value blocks:
 # the column valves are also "NotAllowed" (closed, and the vacuum forbids opening them).
 BEAM_PATH = {
@@ -39,8 +40,55 @@ BEAM_PATH = {
 }
 
 
-def beam_path_blocked(parameters: dict) -> str | None:
-    """Why no beam can reach a scanning detector, from a microscope's ``get_parameters``, or None.
+# What blocks the beam path when the config (beam_path.blocked_when) gives nothing: {key of the state reading: rule}.
+# Only closed column valves, in AutoScript's words (the twin uses them too): they stop the beam above the sample, so
+# every detector sees noise. A rule that depends on the detector (a screen, a beam stopper) goes in the config,
+# limited with "tools", once a person who knows the instrument confirms which detectors it shadows.
+BEAM_PATH_BLOCKS: dict[str, dict] = {"column_valves": {"values": ["closed"], "reason": "closed column valves stop the beam above the sample"}}
+# The Mapper's start check (its scanning detectors). The screen rule is the one that check had before the bridge
+# check; it is not confirmed on an instrument. The MCP config's beam_path does not reach a device.
+SCANNING_BEAM_PATH_BLOCKS: dict[str, dict] = {
+    **BEAM_PATH_BLOCKS, "screen": {"values": ["inserted"], "reason": "an inserted fluorescent screen stops the beam above the scanning detectors"},
+}
+# The command whose JSON reply is the state reading, when beam_path.state_command gives none.
+BEAM_PATH_STATE_COMMAND = "get_parameters"
+
+
+def beam_path_rules(raw) -> dict[str, dict]:
+    """blocked_when, checked: each key's rule as {"values", "reason", "remedy", "tools"}; a rule may be only its list
+    of values. ``tools``: the Class.command or tool-name globs it is limited to (none: every acquisition)."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"blocked_when is {{key of the state reading: [values] or {{values, reason, remedy, tools}}}}, got {raw!r}")
+    rules = {}
+    for key, rule in raw.items():
+        rule = {"values": rule} if isinstance(rule, (list, tuple)) else rule
+        if not isinstance(rule, dict) or set(rule) - {"values", "reason", "remedy", "tools"} or not isinstance(rule.get("values"), (list, tuple)):
+            raise ValueError(f"blocked_when.{key} is [values] or {{values, reason, remedy, tools}}, got {rule!r}")
+        rules[str(key)] = {"values": list(rule["values"]), "reason": rule.get("reason"), "remedy": rule.get("remedy"), "tools": list(rule.get("tools") or [])}
+    return rules
+
+
+def _word(value) -> str:
+    return str(value).strip().lower()
+
+
+def beam_path_blocked(parameters: dict, blocked_when: dict | None = None) -> str | None:
+    """Why the beam path is blocked, from a state reading such as ``get_parameters``, or None.
+
+    ``blocked_when``: rules as ``beam_path_rules`` takes them, values compared without case (a JSON true or false as
+    "true" or "false"); ``BEAM_PATH_BLOCKS`` when None. A reading without any of the keys is not judged.
+    """
+    for key, rule in beam_path_rules(BEAM_PATH_BLOCKS if blocked_when is None else blocked_when).items():
+        found = parameters.get(key)
+        if found is not None and _word(found) in {_word(v) for v in rule["values"]}:
+            text = f"{key.replace('_', ' ')} {str(found).strip()}: {rule['reason'] or 'the state reading says the beam path is blocked'}"
+            return f"{text}; {rule['remedy']}" if rule["remedy"] else text
+    return None
+
+
+def beam_path_shut(parameters: dict) -> str | None:
+    """Why a reading of BEAM_PATH does not let the beam through, from ``get_parameters``, or None. The map's signal
+    check uses it after a dark tile: it judges each reading the reply has, and any value but the open one is shut.
 
     Each reading of BEAM_PATH that the reply has is judged; one it does not have is not. Closed column valves or an
     inserted screen make every frame black, and a map would spend hours recording nothing.
@@ -54,7 +102,7 @@ def beam_path_blocked(parameters: dict) -> str | None:
 def beam_path_open(parameters: dict) -> bool:
     """True only when the reply has every reading of BEAM_PATH and each lets the beam through. A backend that does not
     report one (AutoScript reports no screen) cannot say the path is open."""
-    return all(name in parameters for name in BEAM_PATH) and beam_path_blocked(parameters) is None
+    return all(name in parameters for name in BEAM_PATH) and beam_path_shut(parameters) is None
 # The current a microscope assumes until it has measured one.
 DEFAULT_BEAM_CURRENT_PA = 50.0
 

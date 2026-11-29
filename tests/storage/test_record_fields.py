@@ -152,8 +152,9 @@ def test_a_spectrum_counts_its_parked_beam_over_the_spread_square(mapping_sample
     from asyncroscopy.routines.dose import EDS_DOSE_SPREAD_M as SPOT_SPREAD_M
     from asyncroscopy.routines.dose import ELECTRON_CHARGE
 
-    json.loads(mapping_sample_proxy.load_sample(json.dumps({"sample_id": "spot test"})))
     mapping_twin_proxy.set_timeout_millis(60_000)
+    mapping_twin_proxy.acquire_scanned_image([])  # place_beam takes fractions of an image of this field; it counts for the sample before
+    json.loads(mapping_sample_proxy.load_sample(json.dumps({"sample_id": "spot test"})))
     mapping_twin_proxy.place_beam([0.75, 0.5])
     mapping_twin_proxy.unblank_beam()
     try:

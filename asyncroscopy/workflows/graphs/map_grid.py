@@ -6,8 +6,12 @@
 
 Give the size of the square or the number of tiles along each side. Tiles are taken at the field of view the
 instrument is at unless fov_m is given. They are reached by image shift by default, so the stage does not move;
-use ``move_by: stage`` for a square larger than the image shift can reach. A tile with no signal stops the map when
-the beam path is blocked, and is noted otherwise (vacuum, a hole).
+use ``move_by: stage`` for a square larger than the image shift can reach.
+The no-signal check runs only when a dark_std is set (the input, or the stack's ASYNCROSCOPY_DARK_STD; unset by
+default), and only on the detectors that have one.
+A tile with no signal stops the map when the beam path is blocked, and is noted when every reading of the path is
+open (vacuum, a hole). On an instrument that does not report every reading (AutoScript reports no screen), the map
+stops after dark_in_a_row dark images in a row instead.
 
 At the end the field of view and the image shift (or, with ``move_by: stage``, the stage) are put back, and the
 stitched map is saved as a file in the run's folder; a failed save is a note. The beam is blanked after every tile

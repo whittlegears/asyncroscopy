@@ -26,14 +26,16 @@ from asyncroscopy.safety.policy import hard_blocked, names_command
 if TYPE_CHECKING:
     from asyncroscopy.mcp.mcp_server import MCPServer, ServerConfig
 
-always_run = frozenset({"endpoint_info", "action_space", "find_tools", "call_tool", "stop_all"})
+# The endpoint's own contract tools: never held. call_tool is judged as the tool it names; take_turn and give_turn move
+# nothing, and holding them for a person would stop a run from queueing for the instrument.
+always_run = frozenset({"endpoint_info", "action_space", "find_tools", "call_tool", "stop_all", "take_turn", "give_turn"})
 STRICTNESS = {"allow": 0, "approve": 1, "never": 2}
 cleared: ContextVar[frozenset[str]] = ContextVar("permission_cleared", default=frozenset())  # the tools the gate decided for the call being served
 
 
-def listed_in(rules: dict[str, list[str]], dev_class: str, command: str, acts: bool = True, risk: str = "high") -> bool:
+def listed_in(rules: dict[str, list[str]], dev_class: str, command: str, acts: bool = True, risk: str = "high", kinds=()) -> bool:
     """Whether a {class or "*": [command, "Class.command" or selector]} mapping (``mcp.needs_approval``) names this command."""
-    return names_command(rules, dev_class, command, acts=acts, risk=risk)
+    return names_command(rules, dev_class, command, acts=acts, risk=risk, kinds=kinds)
 
 
 def refusal(text: str, structured: dict[str, Any]) -> ToolResult:
@@ -60,6 +62,10 @@ class Gate(Middleware):
 
     async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext) -> Any:
         name, arguments = called_tool(context.message.name, context.message.arguments)
+        tool, check = self.owner.server.descriptors.get(name), getattr(self.owner.server, "argument_check", None)
+        problem = check.problem(tool, arguments) if tool is not None and check is not None else None
+        if problem:  # refused in words before a person is asked to approve it
+            return refusal(problem, {"status": "refused", "tool": name})
         decided = self.owner.always_runs(name, arguments)
         if decided is None:
             held, decided = await asyncio.to_thread(self.owner.decide, name, arguments)
@@ -119,8 +125,9 @@ class Permissions:
         description = ((registered.description if registered is not None else "") or "").strip()
         device_command = not t.native and t.dev_class is not None and t.command is not None
         return {"acts": t.acts, "risk": t.risk, "description": description.splitlines()[0][:300] if description else "",
-                "needs_approval": device_command and listed_in(self.needs_approval, t.dev_class, t.command, t.acts, t.held_risk),
-                "never": device_command and hard_blocked(t.dev_class, t.command),
+                "needs_approval": device_command and listed_in(self.needs_approval, t.dev_class, t.command, t.acts, t.held_risk,
+                                                                self.server.devices[t.device].kinds() if t.device in self.server.devices else ()),
+                "never": device_command and self.server.never_runs(t.dev_class, t.command),
                 "fixed": name in always_run or t.stop or t.action_role in STOP_ROLES}
 
     def catalog(self) -> dict[str, dict[str, Any]]:

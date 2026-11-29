@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from asyncroscopy.data import views
-from asyncroscopy.routines.beam import beam_path_blocked, beam_path_open
+from asyncroscopy.routines.beam import beam_path_open, beam_path_shut
 from asyncroscopy.workflows.blocks import BlockContext, BlockFailed
 from asyncroscopy.workflows.runner import run_workflow
 from asyncroscopy.workflows.shipped_blocks import NO_SIGNAL_NOTE, NOTED_TILES, STD_IN_TEXT, _check_signal
@@ -63,11 +63,11 @@ def test_the_std_is_read_from_what_the_data_views_write():
 
 
 def test_each_beam_path_reading_given_is_judged_and_open_needs_them_all():
-    assert beam_path_blocked(OLD_SERVER) is None and not beam_path_open(OLD_SERVER)  # it reports no screen
-    assert beam_path_open(OPEN) and beam_path_blocked({}) is None
+    assert beam_path_shut(OLD_SERVER) is None and not beam_path_open(OLD_SERVER)  # it reports no screen
+    assert beam_path_open(OPEN) and beam_path_shut({}) is None
     for changed, said in (({"column_valves": "NotAllowed"}, "column valves are NotAllowed"), ({"screen": "Inserted"}, "screen is Inserted"),
                           ({"beam_stopper": "Inserted"}, "beam stopper is Inserted"), ({"is_accelerator_on": False}, "accelerator is off")):
-        assert said in beam_path_blocked({**OLD_SERVER, **changed})
+        assert said in beam_path_shut({**OLD_SERVER, **changed})
 
 
 def test_a_dark_tile_stops_the_map_when_the_column_valves_are_closed_or_not_allowed(tmp_path):
@@ -191,3 +191,91 @@ def test_when_home_fails_the_record_says_the_map_file_was_not_written(tmp_path):
     record = run(run_workflow("map_4x4", {}, instrument=instrument, analysis=analysis, state_dir=tmp_path))
     assert record["state"] == "failed" and "The stitched map is in Tiled; its file was not written." in record["error"], record
     assert "save" not in record["outputs"] and record.get("files") is None
+
+
+# The real data views over a node shaped as data_writer writes it: the signal check read through views.view.
+class _Array:
+    def __init__(self, pixels):
+        self.a, self.shape, self.dtype, self.metadata = pixels, pixels.shape, pixels.dtype, {}
+
+    def read(self, *args, **kwargs):
+        return self.a
+
+    def __getitem__(self, index):
+        return self.a[index]
+
+
+class _Group(dict):
+    metadata: dict = {}
+
+
+def stored(**detectors):
+    """A node with image/<DETECTOR>, as data_writer writes a scanned image."""
+    return _Group(image=_Group({name: _Array(pixels) for name, pixels in detectors.items()}))
+
+
+def real_views(node, readings=None):
+    """An instrument whose view_data is views.view over ``node``; get_parameters gives ``readings`` when not None."""
+    def view(args):
+        try:
+            return views.view(node, args["key"], "text", args.get("dataset"))[0]["text"]
+        except Exception as exc:
+            return f"Error: {exc}"
+    tools = {"view_data": view, "Twin_acquire_scanned_image": lambda a: "k1"}
+    if readings is not None:
+        tools["Twin_get_parameters"] = lambda a: readings
+    return FakeServer(tools)
+
+
+def checked(node, args, signal, index=0, readings=None):
+    instrument = real_views(node, readings)
+    asyncio.run(_check_signal(BlockContext(instrument), {"dark_in_a_row": 3, **args}, "k1", index, signal))
+    return instrument
+
+
+@pytest.mark.parametrize("setting_key, stored_name", [("haadf", "HAADF"), ("HAADF", "HAADF"), ("HAADF", "haadf")])
+def test_the_default_detector_is_found_without_case(setting_key, stored_name):
+    signal: dict = {}
+    checked(stored(**{stored_name: LIT}), {"detectors": [], "dark_std": {setting_key: 4.2, "df4": 2.0}}, signal)
+    assert signal["dataset"] == {setting_key: f"image/{stored_name}"} and signal["dark_std"] == {setting_key: 4.2} and signal["in_a_row"] == 0
+    assert "note" not in signal
+
+
+def test_a_default_detector_without_a_dark_std_is_noted_not_skipped_in_silence():
+    signal: dict = {}
+    instrument = checked(stored(BF=DARK), {"detectors": [], "dark_std": {"haadf": 4.2}}, signal, readings=CLOSED)
+    note = signal["note"]
+    assert signal["dark_std"] == {} and note["tile"] == 0 and "no no-signal check" in note["note"] and "BF" in note["note"] and "haadf" in note["note"]
+    assert instrument.names() == ["view_data"]
+    with pytest.raises(BlockFailed, match="has no image of haadf"):  # a named detector fails
+        checked(stored(BF=DARK), {"detectors": ["haadf"], "dark_std": {"haadf": 4.2}}, {})
+
+
+def test_a_flat_image_entry_is_noted():
+    signal: dict = {}
+    checked(_Group(image=_Array(DARK)), {"detectors": [], "dark_std": {"haadf": 4.2}}, signal, readings=CLOSED)
+    assert signal["dark_std"] == {} and "no detector images" in signal["note"]["note"]
+
+
+def test_an_acquisition_with_no_image_group_fails_in_words():
+    with pytest.raises(BlockFailed, match=r"no image group.*\.tiff"):
+        checked(_Array(LIT), {"detectors": [], "dark_std": {"haadf": 4.2}}, {})
+
+
+def test_an_image_with_no_finite_pixel_fails_in_words_and_some_nan_pixels_do_not():
+    with pytest.raises(BlockFailed, match="no finite pixels"):
+        checked(stored(HAADF=np.full((64, 64), np.nan, dtype=np.float32)), {"detectors": [], "dark_std": {"haadf": 4.2}}, {})
+    pixels = LIT.astype(np.float32)
+    pixels[:10] = np.nan
+    signal: dict = {}
+    checked(stored(HAADF=pixels), {"detectors": [], "dark_std": {"haadf": 4.2}}, signal)
+    assert signal["in_a_row"] == 0
+
+
+def test_a_resume_matches_the_setting_without_case_and_names_a_detector_it_lost():
+    signal: dict = {}
+    checked(stored(HAADF=LIT), {"detectors": [], "dark_std": {"haadf": 4.2}}, signal)
+    instrument = checked(stored(HAADF=LIT), {"detectors": [], "dark_std": {"HAADF": 4.2}}, signal, index=1)
+    assert signal["dark_std"] == {"haadf": 4.2} and instrument.names() == ["view_data"]  # the datasets of the start are kept
+    with pytest.raises(BlockFailed, match="dark_std now gives no std for haadf"):
+        checked(stored(HAADF=LIT), {"detectors": [], "dark_std": {"bf": 4.2}}, signal, index=2)

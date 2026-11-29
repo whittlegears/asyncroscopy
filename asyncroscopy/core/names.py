@@ -86,8 +86,8 @@ ROLES: dict[str, str] = {
     "optics.shift": "move the image or beam with a deflector (image shift), the stage staying put",
     "optics.aberration": "measure or correct the lens aberrations",
     "optics.read": "read the optics state (field of view, focus, image shift, stigmator, beam tilt)",
-    "acquire.image": "acquire a 2-D image; returns a data key",
-    "acquire.spectrum": "acquire a 1-D spectrum or curve; returns a data key",
+    "acquire.image": "acquire (take) a 2-D image; returns a data key",
+    "acquire.spectrum": "acquire (take) a 1-D spectrum or curve; returns a data key",
     "acquire.other": "acquire anything else (a value, a 4-D dataset, an indent)",
     "detector.setup": "prepare or initialize a detector before it acquires",
     "probe.approach": "bring a probe (tip, indenter) onto the sample",
@@ -118,6 +118,21 @@ ROLES: dict[str, str] = {
 STOP_ROLES = frozenset({"beam.blank", "probe.retract", "safe_stop"})
 # Roles whose commands only observe. A command declared with one of these changes nothing.
 READ_ROLES = frozenset({"stage.read", "optics.read", "setting.read", "data.read", "job.status", "job.results"})
+
+# Tango error reasons that say this command cannot serve the request, so another tool with the same role can. A device
+# raises them with tango.Except.throw_exception(<constant>, ...), and the MCP server then names those tools in the error
+# (components/capabilities.py). Only these qualify: a guard (a lock, a writes-off switch, a busy state, a range check)
+# must use another reason, so that it never points to a way around itself.
+UNKNOWN_DETECTOR = "UnknownDetector"  # no such detector on this device
+UNSUPPORTED_COMMAND = "UnsupportedCommand"  # this backend cannot run the command
+DEVICE_NOT_CONFIGURED = "DeviceNotConfigured"  # the device this command needs is not configured
+WRONG_TOOL_REASONS = frozenset({UNKNOWN_DETECTOR, UNSUPPORTED_COMMAND, DEVICE_NOT_CONFIGURED})
+# A device without these reasons (an older server) fails with PyTango's PYTHON_ERROR_REASON and the Python error first in
+# its text. These errors can mean a name or part was not found ("'NoneType' object has no attribute 'exposure_time'" for a
+# detector that is not configured), but also a lost connection, so the server names the other tools only as a maybe.
+# ValueError, the usual argument or range check, and PermissionError do not qualify.
+PYTHON_ERROR_REASON = "PyDs_PythonError"
+WRONG_TOOL_PYTHON_ERRORS = frozenset({"AttributeError", "KeyError", "LookupError", "NotImplementedError"})
 
 # Commands every Tango device has. Nobody declares them, so the MCP server knows them by name.
 # State and Status read. Init restarts the device, which loses its state.
