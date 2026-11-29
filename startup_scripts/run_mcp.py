@@ -92,6 +92,7 @@ class MCPConfig:
     needs_approval: dict[str, list[str]]
     include_only_functions: list[str] = field(default_factory=list)
     attribute_tools: list[str] = field(default_factory=list)  # writable attributes offered as tools (asyncroscopy.mcp.attribute_tools)
+    descriptions: dict[str, str] = field(default_factory=dict)  # tool descriptions where a device gives none
     tool_log: str = ''
     endpoint_role: str = 'agent'
     risk: dict[str, str] = field(default_factory=dict)
@@ -198,6 +199,7 @@ def load_config(path: Path) -> Config:
             needs_approval={key: [str(name) for name in names] for key, names in needs_approval.items()},
             include_only_functions=values['mcp.include_only_functions'],
             attribute_tools=values['mcp.attribute_tools'],
+            descriptions={str(k): str(v) for k, v in (mcp.get('descriptions') or {}).items()},
             tool_log=values['mcp.tool_log'] or '',
             endpoint_role=str(mcp.get('endpoint_role', 'agent')),
             risk={str(k): str(v) for k, v in ((mcp.get('safety') or {}).get('risk') or {}).items()},
@@ -323,6 +325,8 @@ def build_command(config: Config) -> list[str]:
         command.extend(['--auth-json', config.mcp.auth.to_json()])
     if config.mcp.allowed_hosts:
         command.extend(['--allowed-hosts-json', json.dumps(config.mcp.allowed_hosts)])
+    if config.mcp.descriptions:
+        command.extend(['--descriptions-json', json.dumps(config.mcp.descriptions)])
     if config.mcp.attribute_tools:
         command.extend(['--attribute-tools-json', json.dumps(config.mcp.attribute_tools)])
     return command
