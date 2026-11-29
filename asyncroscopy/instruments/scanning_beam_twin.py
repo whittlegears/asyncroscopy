@@ -206,7 +206,13 @@ class ScanningBeamTwin(TwinBlanker):
 
     def _beam_xy_at(self, t: float) -> np.ndarray:
         """Where the scan is centred at sim time ``t``: the true stage position plus the image shift."""
-        return np.asarray(self._stage.true_xy_at(t), dtype=np.float64) + self._image_shift
+        return np.asarray(self._stage.true_xy_at(t), dtype=np.float64) + self._field_shift()
+
+    def _field_shift(self) -> np.ndarray:
+        """Where the image shift really moves the field on the sample: the twin's hidden ``_image_shift_frame`` (2 x 2;
+        none: the identity) times the commanded shift."""
+        frame = getattr(self, "_image_shift_frame", None)
+        return self._image_shift.copy() if frame is None else frame @ self._image_shift
 
     def _support_angstrom(self, x: float, y: float) -> float:
         """Support film (the specimen's) plus contamination (the beam's doing) at a sample point, in angstrom."""

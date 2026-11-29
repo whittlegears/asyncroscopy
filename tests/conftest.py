@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 import numpy as np
+import yaml
 import tango
 
 # The DATA device must never reach a developer's running Tiled, which by default is at
@@ -52,6 +53,7 @@ from asyncroscopy.instruments.common.stop_latch import STOP_DIR_ENV
 os.environ.setdefault(STOP_DIR_ENV, tempfile.mkdtemp(prefix="asyncroscopy-stop-"))  # a test's latch never reaches outputs/stop
 
 from asyncroscopy.testing import prop_path
+from asyncroscopy.calibration import profile as instrument_profile
 
 # Import device classes to test
 from asyncroscopy.instruments.electron_microscope.detectors.camera import CAMERA
@@ -130,6 +132,20 @@ MAPPING_TWIN_PROPERTIES = {
     "contamination_max": 2e-9,
     "time_scale": 0.0,
 }
+
+def live_twin_properties() -> dict:
+    """The Spectra 300 of 2026-11-28 under the 06937bd server: the old-server config's own properties, and the dark
+    level and read noise recorded in the profile (measured, not applied there: the gain is not measured)."""
+    root = Path(__file__).resolve().parents[1]
+    config, profile = root / "configs" / "digital_twin_old_server.yaml", root / "configs" / "profiles" / "spectra300.yaml"
+    try:
+        properties = dict(yaml.safe_load(config.read_text(encoding="utf-8"))["instrument"]["properties"])
+        recorded = instrument_profile.load(profile)["measured_not_applied"]
+        properties.update({name: float(recorded[name]["value"]) for name in ("detector_offset", "detector_read_noise")})
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"the live test twin is built from {config} and {profile}: {type(exc).__name__}: {exc}") from exc
+    return properties
+
 
 DRIFT_TWIN_PROPERTIES = {
     **MAPPING_TWIN_PROPERTIES,
@@ -247,6 +263,7 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                 {"name": "asyncroscopy/scan/livedrift", "properties": {}},
                 {"name": "asyncroscopy/scan/tuner", "properties": {}},
                 {"name": "asyncroscopy/scan/sem", "properties": {}},
+                {"name": "asyncroscopy/scan/live20261128", "properties": {}},
                 *({"name": f"asyncroscopy/scan/specimen_{source}", "properties": {}} for source in SPECIMEN_TWINS),
             ],
         },
@@ -413,6 +430,19 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                         "sample_particle_count": 20,
                         "dose_tracking": True,
                         "time_scale": 0.0,
+                    },
+                },
+                {
+                    # The Spectra 300 as measured on 2026-11-28, run by the 06937bd device server, for
+                    # tests/twin/test_twin_live_20261128.py.
+                    "name": "asyncroscopy/digitaltwin/live20261128",
+                    "properties": {
+                        "scan_device_address": "asyncroscopy/scan/live20261128",
+                        "acquisition_save_directory": prop_path(data_save_dir),
+                        "ground_truth_directory": prop_path(ground_truth_dir),
+                        "sample_particle_count": 20,
+                        "support_thickness": 1e-8,  # a film under the beam, so open valves give a signal
+                        **live_twin_properties(),
                     },
                 },
                 {
@@ -1105,6 +1135,16 @@ def afm_mapper_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
 @pytest.fixture(scope="session")
 def afm_twin_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
     return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/afm/default"))
+
+
+@pytest.fixture(scope="session")
+def live_twin_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
+    return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/digitaltwin/live20261128"))
+
+
+@pytest.fixture(scope="session")
+def live_scan_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
+    return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/scan/live20261128"))
 
 
 @pytest.fixture(scope="session")

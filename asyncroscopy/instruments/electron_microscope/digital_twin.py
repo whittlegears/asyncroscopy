@@ -49,8 +49,22 @@ from asyncroscopy.instruments.electron_microscope.twin.render import (
 )
 from asyncroscopy.instruments.electron_microscope.twin.elements import ELEMENTS
 from asyncroscopy.instruments.electron_microscope.twin.specimen import SpecimenContext
+from asyncroscopy.utils.commands import action_hints_attribute
 
 __all__ = ["DEFAULT_ACQUISITION_DIR", "DigitalTwin"]
+
+# What an image records about where it was taken. The 06937bd server saves none of these keys (2026-11-28, 61 images);
+# it saves the vendor's own tags instead (VENDOR_FRAME_KEYS).
+FRAME_POSITION_KEYS = ("stage_commanded_m", "stage_reported_m", "image_shift_m", "pixel_size_m")
+# The frame's tags in the 06937bd files, as read on the 30 real tiles of 2026-11-28 (tiles.json metadata), in metres
+# and seconds. The suffix of a repeated tag is the count of attrs before it, so it holds only for that metadata layout.
+VENDOR_FRAME_KEYS = {
+    "stage": ("X_95", "Y_96"),
+    "beam_shift": ("X_79", "Y_80"),
+    "pixel_size": ("X_219", "Y_220"),
+    "field_of_view": ("X_73", "Y_74"),
+    "dwell": ("DwellTime",),
+}
 
 
 def _prop(dtype, default, doc):
@@ -91,6 +105,12 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     # A real session starts with the column valves closed and no measured beam current. With cold_start the twin does
     # too, so a workflow that forgets to open the valves, or to measure the current, fails here as it would there.
     cold_start = _prop(bool, False, "Start as an instrument is found: column valves closed and the beam current not yet measured.")
+    # The older device server (upstream asyncroscopy 06937bd) that ran on the Spectra 300 on 2026-11-28. Each property
+    # is one behaviour seen there; the defaults are the current server. configs/digital_twin_old_server.yaml sets all three.
+    frame_metadata = _prop(bool, True, "Save where each image was taken as asyncroscopy keys. False: as 06937bd, as AutoScript tags with suffixes.")
+    strict_words = _prop(bool, True, "Refuse a column-valve word other than 'open' or 'close'. False: as 06937bd, accept it and do nothing.")
+    serve_action_hints = _prop(bool, True, "Serve action_hints. False: as 06937bd, none; only the twin's own operator-only commands stay marked.")
+    action_hints = action_hints_attribute(extra=lambda device: device.argument_hints(), served=lambda device, hints: device._served_hints(hints))
     autofocus_residual_m = _prop(float, 1e-9, "Standard deviation (m) of the C1 and of each A1 component the simulated OptiSTEM leaves behind.")
     autofocus_frames = _prop(int, 8, "Frames the simulated OptiSTEM scans (at the SCAN settings); they count in the dose map and the clock.")
     # Optics and detector
@@ -112,6 +132,14 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     scan_shear = _prop(float, 0.0, "Scan shear (x shift per unit y).")
     scan_flyback_compression = _prop(float, 0.0, "Left-edge compression after flyback (fraction).")
     fov_scale_error = _prop(float, 0.0, "Field-of-view calibration error (fraction).")
+    # Hidden: an image shift s moves the field on the sample by [[xx, xy], [yx, yy]] @ s. The identity is a deflector
+    # aligned with the stage axes. Measured only for the beam_shift deflector that the 06937bd server sets in STEM
+    # (profile measured_not_applied; configs/digital_twin_old_server.yaml), at scan rotation as set that day; the
+    # current backend's image_shift deflector is not measured. image_shift_to_stage is the operator's own calibration.
+    image_shift_frame_xx = _prop(float, 1.0, "Field move along x per metre of image shift x (hidden).")
+    image_shift_frame_xy = _prop(float, 0.0, "Field move along x per metre of image shift y (hidden).")
+    image_shift_frame_yx = _prop(float, 0.0, "Field move along y per metre of image shift x (hidden).")
+    image_shift_frame_yy = _prop(float, 1.0, "Field move along y per metre of image shift y (hidden).")
     # The errors, dynamics and drift of the stage belong to the STAGE device DigitalTwinSTAGE. The clock belongs to the microscope.
     time_scale = _prop(float, 0.0, "Real seconds slept per simulated second (0 = never wait).")
     # EDS
@@ -173,6 +201,8 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
                 convergence_mrad=float(self.convergence_angle_mrad),
             ),
         )
+        self._image_shift_frame = np.array([[float(self.image_shift_frame_xx), float(self.image_shift_frame_xy)],
+                                            [float(self.image_shift_frame_yx), float(self.image_shift_frame_yy)]])
         self._scan_params = ScanParams(
             flyback_s=float(self.scan_flyback_time),
             line_jitter_px=float(self.scan_line_jitter_px),
@@ -275,9 +305,36 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     # The column: valves, fluorescent screen and the beam current measured on it
     # ------------------------------------------------------------------
     def _set_column_valves(self, state: str) -> None:
-        if str(state).lower() not in ("open", "close"):
-            raise ValueError(f"column valves take 'open' or 'close', got {state!r}")
-        self._column_valves_open = str(state).lower() == "open"
+        # Only the exact words act, as in AutoScriptMicroscope._set_column_valves.
+        if state not in ("open", "close"):
+            if bool(self.strict_words):
+                raise ValueError(f"column valves take 'open' or 'close', got {state!r}; nothing was changed")
+            print(f"Invalid valve state '{state}'. Use 'open' or 'close'.")  # the 06937bd reply: no error, the valves stay
+            return
+        self._column_valves_open = state == "open"
+
+    def _vendor_frame_attrs(self, record: dict, pixel_m: float) -> dict:
+        """What 06937bd saves with an image: the AutoScript metadata XML flattened into attrs, a repeated tag getting
+        the suffix _<attrs so far> (its data_writer.save_acquisition_hdf5), all values text. Only the frame's tags, with
+        the suffixes the real tiles of 2026-11-28 carry (VENDOR_FRAME_KEYS), and the twin's acquisition_index."""
+        values = {
+            "stage": record["reported_m"][:2],
+            "beam_shift": self._image_shift.tolist(),  # 06937bd sets beam_shift for set_image_shift in STEM
+            "pixel_size": [pixel_m, pixel_m],
+            "field_of_view": [record["fov_m"], record["fov_m"]],
+            "dwell": [record["dwell_s"]],
+        }
+        attrs = {"acquisition_index": record["index"]}
+        for what, keys in VENDOR_FRAME_KEYS.items():
+            attrs.update({key: f"{float(value):.9g}" for key, value in zip(keys, values[what])})
+        return attrs
+
+    def _served_hints(self, hints: dict[str, dict]) -> dict[str, dict]:
+        """The action_hints this twin serves. As 06937bd: none, but the twin's operator-only commands (which 06937bd
+        does not have) stay marked, so agents still do not get the truth."""
+        if bool(self.serve_action_hints):
+            return hints
+        return {name: hint for name, hint in hints.items() if hint.get("operator_only") is True}
 
     def _set_screen(self, position: str) -> None:
         position = str(position).lower()
@@ -328,7 +385,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     def _focus_truth(self) -> dict:
         """The column's effective C1 at the beam position (specimen height included) and its A1, in metres."""
         ab = self._aberrations()
-        x, y = (float(v) for v in self._stage.true[:2] + self._image_shift)
+        x, y = (float(v) for v in self._stage.true[:2] + self._field_shift())
         c1 = ab.get("C10", 0.0) * 1e-9 - float(self._specimen.height_at(x, y))
         a1 = [ab.get("C12a", 0.0) * 1e-9, ab.get("C12b", 0.0) * 1e-9]
         return {
@@ -436,6 +493,8 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
             "sim_time_start_s": record["t_start_s"],
             "axes": "rows=+y, columns=+x",
         }
+        if not bool(self.frame_metadata):
+            attrs = self._vendor_frame_attrs(record, frame["pixel_m"])
         return save_acquisition(
             self,
             self._detector_proxies.get("data"),
@@ -459,7 +518,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
             a = np.deg2rad(self._scan_params.rotation_deg)
             x, y = np.cos(a) * x - np.sin(a) * y, np.sin(a) * x + np.cos(a) * y
         # The beam is placed in the frame of the scan. The image shift moves that frame with it, as on the instrument.
-        return self._stage.true_xy_at(t) + self._image_shift + np.array([x, y])
+        return self._stage.true_xy_at(t) + self._field_shift() + np.array([x, y])
 
     def _areal_density(self, xy: np.ndarray) -> dict[str, float]:
         """Atoms per square angstrom of each element along the beam at a sample point."""
@@ -617,6 +676,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
                 "simulated_time_s": self._clock.now(),
                 "dose": self._dose.summary(),
                 "focus": {**self._focus_truth(), "hidden_error": self._focus_error},
+                "image_shift_frame": self._image_shift_frame.tolist(),
             }
         )
 

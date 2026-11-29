@@ -118,14 +118,18 @@ def declared_hints(device_class: type) -> dict[str, dict[str, Any]]:
     return found
 
 
-def action_hints_attribute(extra: Callable[[Any], dict[str, dict]] | None = None) -> Any:
+def action_hints_attribute(
+    extra: Callable[[Any], dict[str, dict]] | None = None,
+    served: Callable[[Any, dict[str, dict]], dict[str, dict]] | None = None,
+) -> Any:
     """A read-only Tango attribute named ``action_hints`` serving what the device's commands declare, as JSON
-    {command: {...}}. ``extra(device)`` adds hints the device works out itself (units, ranges, roles)."""
+    {command: {...}}. ``extra(device)`` adds hints the device works out itself (units, ranges, roles).
+    ``served(device, hints)`` gives the hints the device serves (a twin of an older server serves fewer)."""
 
     def read(device: Any) -> str:
         hints = declared_hints(type(device))
         for command_name, hint in (extra(device) if extra is not None else {}).items():
             hints[command_name] = {**hints.get(command_name, {}), **hint}
-        return json.dumps(hints)
+        return json.dumps(served(device, hints) if served is not None else hints)
 
     return attribute(fget=read, name=ACTION_HINTS, dtype=str, doc="What this device's commands are (risk, role, stop), for the MCP server.")
