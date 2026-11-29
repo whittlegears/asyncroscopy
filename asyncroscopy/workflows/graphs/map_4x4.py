@@ -8,8 +8,12 @@ The field of view is read from the microscope, and sixteen tiles covering a squa
 across (at overlap 0.3) are centred on the current view. Tiles are reached by image shift, and each is checked
 against the tile before it where the two overlap; a tile that does not fit gets one bridging image closer to the
 last, and bridging images are added to the map. When the square is wider than the image shift reaches, the stage
-moves between groups of tiles, and the first tile after a stage move is not checked. A tile with no signal stops
-the map when the beam path is blocked, and is noted otherwise (vacuum, a hole).
+moves between groups of tiles, and the first tile after a stage move is not checked.
+The no-signal check runs only when a dark_std is set (the input, or the stack's ASYNCROSCOPY_DARK_STD; unset by
+default), and only on the detectors that have one.
+A tile with no signal stops the map when the beam path is blocked, and is noted when every reading of the path is
+open (vacuum, a hole). On an instrument that does not report every reading (AutoScript reports no screen), the map
+stops after dark_in_a_row dark images in a row instead.
 
 At the end the field of view, image shift and stage are put back. A failed or stopped run puts back the field of
 view and image shift and leaves the stage where it is. After the instrument is back home, the stitched map is saved

@@ -32,6 +32,7 @@ NO_SIGNAL_NOTE = "no signal (vacuum or no sample?)"
 NOTED_TILES = 10  # the dark tiles a run record lists one by one; the rest are only counted
 FROM_SETTING = "setting"  # the dark_std value that means: the stack's ASYNCROSCOPY_DARK_STD
 OPEN_PATH = "open"  # _beam_path's answer when the instrument reports every reading of the beam path open
+NO_FINITE = "no finite values"  # view_data's stats text for an array with no finite pixel (views._stats)
 STD_IN_TEXT = re.compile(r"\bstd (-?\d+(?:\.\d*)?(?:e[+-]?\d+)?)")  # view_data's text: "... mean 423.2, std 4.143, ..."
 IMAGE_GROUP = "image"  # where data_writer puts a scanned image's detectors: image/<detector>
 LISTED = re.compile(rf"^{IMAGE_GROUP}/([^/:]+): \(", re.MULTILINE)  # view_data's listing of that group: "image/HAADF: (512, 512) uint16"
@@ -187,15 +188,25 @@ def _dark_stds(args: dict) -> dict[str, float]:
     return {detector: std for detector, std in stds.items() if detector.lower() in wanted}
 
 
-async def _datasets(ctx: BlockContext, key: str, stds: dict, signal: dict, named: bool = True) -> dict[str, str]:
+async def _datasets(ctx: BlockContext, key: str, index: int, stds: dict, signal: dict, named: bool = True) -> dict[str, str]:
     """The dataset of each detector of ``stds``, by the names view_data lists in the image group. Read once a run.
-    named False (the map takes the microscope's default detector): a detector the image does not have is left out."""
+    named False (the map takes the microscope's default detector): a detector the image does not have is left out.
+    When that leaves none, the run notes it (signal "note") so the check is not off in silence."""
     if "dataset" not in signal:
-        text = str(await ctx.call("view_data", {"key": key, "format": "text", "dataset": IMAGE_GROUP}))
+        try:
+            text = str(await ctx.call("view_data", {"key": key, "format": "text", "dataset": IMAGE_GROUP}))
+        except BlockFailed as exc:
+            raise BlockFailed(f"{key} has no {IMAGE_GROUP} group of detector images (an acquisition saved as one file, such as a .tiff, "
+                              f"has none), so its signal cannot be checked; run the map with dark_std null to map without the check. {exc}") from exc
         stored = {name.lower(): name for name in LISTED.findall(text)}
         missing = [d for d in stds if d.lower() not in stored]
         if not named:
-            stds, missing = {d: s for d, s in stds.items() if d.lower() in stored}, []
+            kept = {d: s for d, s in stds.items() if d.lower() in stored}
+            if not kept:
+                has = f"images of {', '.join(sorted(stored.values()))}" if stored else f"no detector images in {IMAGE_GROUP}/ (one flat array)"
+                signal["note"] = {"tile": index, "key": key, "note": f"no no-signal check runs in this run: the image has {has}, and dark_std is "
+                                                                     f"set only for {', '.join(sorted(stds))}"}
+            stds, missing = kept, []
         if missing:
             raise BlockFailed(f"{key} has no image of {', '.join(missing)} in {IMAGE_GROUP}/ (it has {sorted(stored.values())}), so the "
                               "signal cannot be checked; give dark_std for the detectors the map takes")
@@ -206,6 +217,9 @@ async def _datasets(ctx: BlockContext, key: str, stds: dict, signal: dict, named
 async def _pixel_std(ctx: BlockContext, key: str, dataset: str) -> float:
     text = str(await ctx.call("view_data", {"key": key, "format": "text", "dataset": dataset}))
     found = STD_IN_TEXT.search(text)
+    if not found and NO_FINITE in text:
+        raise BlockFailed(f"{dataset} of {key} has no finite pixels (each is NaN or infinite), so its signal cannot be checked: "
+                          "the acquisition gave no data")
     if not found:
         raise BlockFailed(f"view_data gave no pixel std for {dataset} of {key}, so its signal cannot be checked: {text[:200]}")
     return float(found.group(1))
@@ -234,8 +248,14 @@ async def _check_signal(ctx: BlockContext, args: dict, key: str, index: int, sig
     """
     stds = _dark_stds(args)
     if stds:
-        datasets = await _datasets(ctx, key, stds, signal, named=bool(args.get("detectors")))
-        stds = {d: stds[d] for d in datasets}
+        datasets = await _datasets(ctx, key, index, stds, signal, named=bool(args.get("detectors")))
+        # A resumed run keeps the datasets of its start; the setting's keys may differ in case since then.
+        given = {d.lower(): s for d, s in stds.items()}
+        gone = [d for d in datasets if d.lower() not in given]
+        if gone:
+            raise BlockFailed(f"this run checks {', '.join(datasets)} since its start, but dark_std now gives no std for {', '.join(gone)} "
+                              f"(it gives {', '.join(sorted(stds))}); resume with the dark_std the run started with, or start the map again")
+        stds = {d: given[d.lower()] for d in datasets}
     signal["dark_std"] = stds
     if not stds:
         return
