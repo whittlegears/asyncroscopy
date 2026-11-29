@@ -88,8 +88,8 @@ class ServerConfig:
     verbose: bool = True
     auth: Any = None
     agent_profile: str | None = None  # agent profile file whose tool selection endpoint_info reports
-    argument_hints: dict[str, dict] = field(default_factory=dict)  # mcp.argument_hints: args for commands that declare none
-    beam_path: dict = field(default_factory=dict)  # mcp.beam_path, checked (components.preconditions.check_beam_path)
+    argument_hints: dict[str, dict] = field(default_factory=dict)  # the preconditions file's: args for commands that declare none
+    beam_path: dict = field(default_factory=dict)  # the preconditions file's, checked (components.preconditions.check_beam_path)
 
     def high_overrides(self) -> dict[str, str]:
         """The mcp.safety.risk patterns that mark commands high: what a job's dry run must record, not pass through."""
@@ -161,8 +161,8 @@ class MCPServer:
             approval_ttl_s: How long a held call waits for a person, and an approval waits for its call.
             argument_hints: {"Class.command" or tool-name glob: {"args": [{name, enum, min, max, units}]}}, the args of
                 commands whose device declares none (an older server); shown in the tool schema and checked before the call.
-            beam_path: {"state_command", "blocked_when"}: the agent endpoint refuses an acquisition while the state
-                reading says the beam path is blocked. None: asyncroscopy.routines.beam's defaults.
+            beam_path: {"state_command", "state_from", "blocked_when"}: every endpoint refuses an acquisition while a
+                related state reading says the beam path is blocked. None: asyncroscopy.routines.beam's defaults.
         """
         if endpoint_role not in ENDPOINT_ROLES:
             raise ValueError(f"endpoint_role must be one of {ENDPOINT_ROLES}, got {endpoint_role!r}")
@@ -221,7 +221,7 @@ class MCPServer:
         self.traces = trace_tools.register(self, cfg)
         self.turns = turns.register(self, cfg)
         self.permissions = permissions.register(self, cfg)
-        preconditions.register(self, cfg.beam_path)
+        self.argument_check = preconditions.register(self, cfg.beam_path)
         self.components = [self.data, self.skills, self.memory, self.reference, self.discovery, self.estop, self.jobs, self.traces, self.turns, self.permissions]
         self._simulated: bool | None = None
         self.auth = endpoint_auth.attach(self, auth)  # None without mcp.auth

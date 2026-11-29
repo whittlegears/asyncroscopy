@@ -104,9 +104,10 @@ class MCPConfig:
     permissions_file: str = ''
     approval_ttl_s: float = default_approval_ttl_s
     job_limits: dict[str, float] = field(default_factory=dict)
-    # mcp.argument_hints: {"Class.command" or tool-name glob: {"args": [...]}} for commands whose device declares no args.
+    # From the stack's preconditions file (mcp.preconditions), which every endpoint of the stack names:
+    # argument_hints {"Class.command" or tool-name glob: {"args": [...]}} for commands whose device declares no args, and
+    # beam_path {"state_command", "state_from", "blocked_when"}, checked before each acquisition (None: the packaged defaults).
     argument_hints: dict[str, dict] = field(default_factory=dict)
-    # mcp.beam_path: {"state_command", "blocked_when"}, checked before each acquisition. None means the packaged defaults.
     beam_path: dict | None = None
     # http_host 0.0.0.0 on a stack that is not simulated binds 127.0.0.1 unless this is true. The devices' simulated property says which it is.
     allow_remote_bind: bool = False
@@ -167,6 +168,24 @@ def _operator_port(mcp: dict, path) -> int | None:
     return port
 
 
+def _preconditions(mcp: dict, path) -> dict:
+    """argument_hints and beam_path from the file mcp.preconditions names (relative paths from the project directory),
+    so every endpoint of one stack reads the same ones; none named: no hints and the packaged beam-path defaults."""
+    if 'argument_hints' in mcp or 'beam_path' in mcp:
+        raise ConfigError([f'{path}: argument_hints and beam_path go in the file mcp.preconditions names, shared by every endpoint of the stack'])
+    name = mcp.get('preconditions')
+    if not name:
+        return {'argument_hints': {}, 'beam_path': None}
+    file = Path(name) if Path(name).is_absolute() else PROJECT_DIR / name
+    try:
+        raw = yaml.safe_load(file.read_text(encoding='utf-8')) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise ConfigError([f'{path}: mcp.preconditions {name}: {exc}']) from exc
+    if not isinstance(raw, dict) or set(raw) - {'argument_hints', 'beam_path'}:
+        raise ConfigError([f'{path}: mcp.preconditions {name} takes argument_hints and beam_path, got {sorted(raw) if isinstance(raw, dict) else raw!r}'])
+    return {'argument_hints': dict(raw.get('argument_hints') or {}), 'beam_path': raw.get('beam_path')}
+
+
 def load_config(path: Path) -> Config:
     if not path.exists():
         raise FileNotFoundError(f'Config file not found: {path}')
@@ -212,8 +231,7 @@ def load_config(path: Path) -> Config:
             permissions_file=str(mcp.get('permissions_file') or ''),
             approval_ttl_s=float(mcp.get('approval_ttl_s') or default_approval_ttl_s),
             job_limits={str(k): float(v) for k, v in (mcp.get('job_limits') or {}).items() if v not in (None, '')},
-            argument_hints=dict(mcp.get('argument_hints') or {}),
-            beam_path=mcp.get('beam_path'),
+            **_preconditions(mcp, path),
             allow_remote_bind=mcp.get('allow_remote_bind') is True,
             # A relative public_key_file is read from the project directory. Dev tokens live under outputs/dev_tokens.
             auth=AuthSettings.from_config(mcp.get('auth'), base_dir=PROJECT_DIR),

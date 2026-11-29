@@ -279,7 +279,7 @@ def with_declared_limits(parameters: dict, hint: dict) -> dict:
 
 def argument_problem(arguments: dict, hint: dict) -> str | None:
     """Why ``arguments`` (a tool call's, by parameter name) break the ``args`` of ``hint`` (an ``action_hints`` entry),
-    or None. Checks text choices (``enum``, exact) and ranges (``min``/``max``, one for every element or one per
+    or None. Checks text choices (``enum``: exact, or without case when the arg has ``ignore_case: true``) and ranges (``min``/``max``, one for every element or one per
     element); a value of another shape is left to the device."""
     args = [a for a in (hint or {}).get("args") or [] if isinstance(a, dict)]
     for arg in args:
@@ -288,7 +288,8 @@ def argument_problem(arguments: dict, hint: dict) -> str | None:
             continue
         value, label = arguments[name], arg.get("name") or name
         choices = arg.get("enum")
-        if isinstance(choices, list) and choices and value not in choices:
+        fold = (lambda v: v.lower() if isinstance(v, str) else v) if arg.get("ignore_case") else (lambda v: v)
+        if isinstance(choices, list) and choices and fold(value) not in {fold(c) for c in choices}:
             return f"{label} {value!r} is not one of {', '.join(repr(c) for c in choices)}"
         values = value if isinstance(value, list) else [value]
         for i, item in enumerate(values):

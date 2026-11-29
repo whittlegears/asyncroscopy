@@ -60,6 +60,10 @@ class Gate(Middleware):
 
     async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext) -> Any:
         name, arguments = called_tool(context.message.name, context.message.arguments)
+        tool, check = self.owner.server.descriptors.get(name), getattr(self.owner.server, "argument_check", None)
+        problem = check.problem(tool, arguments) if tool is not None and check is not None else None
+        if problem:  # refused in words before a person is asked to approve it
+            return refusal(problem, {"status": "refused", "tool": name})
         decided = self.owner.always_runs(name, arguments)
         if decided is None:
             held, decided = await asyncio.to_thread(self.owner.decide, name, arguments)
