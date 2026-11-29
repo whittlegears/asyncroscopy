@@ -68,9 +68,11 @@ tools:
   # stop.clear (a person clears a stop), optics.aberration (the corrector; the Tuner job tunes), setting.set and
   # setting.read (many tools each; the reads a model needs are named below), acquire.other, data.write and the
   # job verbs (run_job and wait_for_job cover them).
-  roles: [beam.blank, safe_stop, job.abort, beam.unblank, acquire.image, acquire.spectrum, detector.setup, stage.move,
-          stage.read, optics.fov, optics.read, optics.focus, optics.shift, beam.place]
-  # A 4-8 B model loses track with all ~80 microscope tools. Not measured: no benchmark has run with this selection.
+  roles: [beam.blank, probe.retract, safe_stop, job.abort, beam.unblank, acquire.image, acquire.spectrum, detector.setup,
+          stage.move, stage.read, optics.fov, optics.read, optics.focus, optics.shift, beam.place]
+  # What it gives, counted on 2026-11-29: 21 device tools on the live Spectra stack (EELS included) and 34 on the twin
+  # stack, against 11 and 17 with the old name globs. No benchmark has run with it yet. The cap has no source: it is a
+  # guard for a bigger instrument, set above both counts; lower it if a small model loses track.
   max_role_tools: 50
   # Name globs for what a role cannot select: of the many setting reads, the instrument's parameters and its sample.
   stem: ["*_get_parameters", "*_get_sample"]

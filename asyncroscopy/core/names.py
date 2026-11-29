@@ -114,7 +114,9 @@ ROLES: dict[str, str] = {
     "data.write": "add to stored data (register files, save an analysis result)",
     "other": "anything the rules do not place",
 }
-# Roles whose commands stop something. stop_all calls the ones that take no argument, and they are never held.
+# Roles whose commands stop something; they are never held. stop_all (mcp/components/estop.py) calls, of the commands
+# that take no argument, every beam.blank, a probe device's probe.retract, a job device's abort_all, and any command
+# declared stop=True; a safe_stop command without that declaration is not called.
 STOP_ROLES = frozenset({"beam.blank", "probe.retract", "safe_stop"})
 # Roles whose commands only observe. A command declared with one of these changes nothing.
 READ_ROLES = frozenset({"stage.read", "optics.read", "setting.read", "data.read", "job.status", "job.results"})
