@@ -204,6 +204,30 @@ def test_a_teams_tracked_instrument_notes_are_read_and_not_reseeded(memory, monk
     assert "10 mW on graphene" in memory.notes_for("laser power on graphene")
 
 
+def test_instrument_notes_follow_the_stack_a_twins_never_reach_a_real_instrument(memory, capsys):
+    twin = memory.scoped({"stack_id": "tango://lab-a:9094", "simulated": True})
+    real = memory.scoped({"stack_id": "tango://lab-a:9094", "simulated": False})
+    other = memory.scoped({"stack_id": "tango://lab-b:7000", "simulated": False})
+    assert memory.scoped({}) is memory and memory.instrument_file == memory.root / "INSTRUMENT.md"
+    assert len({twin.instrument_file, real.instrument_file, other.instrument_file}) == 3
+    assert twin.seed_instrument(catalog({"Spectro9Twin": "xrd.yaml"}))
+    assert "Spectro9Twin" in twin.notes_for("Spectro9Twin devices") and "(simulated)" in twin.instrument_file.read_text(encoding="utf-8")
+    assert "Spectro9Twin" not in real.notes_for("Spectro9Twin devices") + other.notes_for("Spectro9Twin devices")
+    # Notes at the top of the folder name no stack: a caller that knows none reads them, a stack does not.
+    memory.unscoped_instrument_file.write_text("# Instrument\n\n## Devices\n\n- Spectro9Twin: a twin's corrector\n", encoding="utf-8")
+    assert "a twin's corrector" in memory.notes_for("Spectro9Twin corrector")
+    assert "a twin's corrector" not in real.notes_for("Spectro9Twin corrector")
+    assert real.seed_instrument(catalog({"Spectro9": "xrd.yaml"})) and "names no stack" in capsys.readouterr().err
+
+
+def test_the_notes_a_stacks_config_names_are_read_in_place_of_seeded_ones(memory, tmp_path):
+    named = tmp_path / "lab9.md"
+    named.write_text("# Lab 9\n\n## Focus\n\n- autofocus runs the C1A1 routine\n", encoding="utf-8")
+    real = memory.scoped({"stack_id": "tango://lab-9:9094", "simulated": False, "instrument_notes": str(named)})
+    assert real.seed_instrument(catalog({"Spectro9": "xrd.yaml"})) is False and not real.instrument_file.exists()
+    assert "C1A1 routine" in real.notes_for("autofocus C1A1")
+
+
 def test_the_cli_lints_any_skill_by_name_or_path(capsys):
     assert skills_cli.main(["lint", str(RAMAN / "skills" / "raman_point_spectrum" / "SKILL.md")]) == 0
     assert skills_cli.main(["lint", "mapping"]) == 0

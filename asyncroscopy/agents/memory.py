@@ -3,8 +3,11 @@
 Kept as plain Markdown files a person can read and edit, in one folder
 (``$ASYNCROSCOPY_AGENT_MEMORY``, default ``outputs/agent_memory``):
 
-* ``INSTRUMENT.md``: what this instrument (or its twin) is, its devices, limits and
-  conventions. Seeded from the live tool list on first use; edit it by hand.
+* ``instruments/<simulated|hardware>_<stack>.md``: what one stack (an endpoint's ``stack_id``) is, its
+  devices, limits and conventions. Seeded from that stack's tool list on first use; edit it by hand. A twin's
+  notes are never read for a real instrument, nor one stack's for another. The notes the stack's MCP config
+  names (``mcp.instrument_notes``, published as endpoint_info ``instrument_notes``) are read in their place.
+  ``INSTRUMENT.md`` at the top is read only by a caller that knows no stack.
 * ``LESSONS.md``: short dated lessons, one per line ("- 2026-10-28: ..."), added
   when a goal is not met.
 * ``experiments/<date>_<run>.md``: one page per goal run (request, goal, steps,
@@ -29,9 +32,11 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from asyncroscopy import settings
@@ -75,13 +80,33 @@ def _slug(text: str, limit: int = 40) -> str:
 @dataclass
 class Memory:
     root: Path
+    stack: str | None = None  # the endpoint's stack_id; None: a caller that knows no stack
+    simulated: bool = False  # the endpoint's simulated: a twin's notes are kept apart from a real instrument's
+    notes_file: str | None = None  # the instrument notes the stack's MCP config names (endpoint_info instrument_notes)
 
     @classmethod
-    def from_env(cls) -> Memory:
-        return cls(memory_dir())
+    def from_env(cls, info: Mapping | None = None) -> Memory:
+        """The memory folder of this process, for the stack an endpoint_info reply describes (``scoped``)."""
+        return cls(memory_dir()).scoped(info)
+
+    def scoped(self, info: Mapping | None) -> Memory:
+        """This memory for the stack that ``info`` (an endpoint_info reply, or {stack_id, simulated, instrument_notes})
+        names; unchanged when it names none."""
+        if not isinstance(info, Mapping) or not info.get("stack_id"):
+            return self
+        return replace(self, stack=str(info["stack_id"]), simulated=info.get("simulated") is True,
+                       notes_file=str(info.get("instrument_notes") or "") or None)
 
     @property
     def instrument_file(self) -> Path:
+        """The notes seeded for this stack, or INSTRUMENT.md for a caller that knows no stack."""
+        if self.stack is None:
+            return self.root / "INSTRUMENT.md"
+        return self.root / "instruments" / f"{'simulated' if self.simulated else 'hardware'}_{_slug(self.stack, 80)}.md"
+
+    @property
+    def unscoped_instrument_file(self) -> Path:
+        """INSTRUMENT.md at the top of the folder, which belongs to no stack: not read once the stack is known."""
         return self.root / "INSTRUMENT.md"
 
     @property
@@ -96,15 +121,15 @@ class Memory:
     def skills_dir(self) -> Path:
         return self.root / "skills"
 
-    @staticmethod
-    def shared_instrument_file() -> Path | None:
-        """A team's own instrument notes kept in their repository ($ASYNCROSCOPY_INSTRUMENT_NOTES), if set and present.
+    def shared_instrument_file(self) -> Path | None:
+        """A team's own instrument notes kept in their repository, if named and present: the ones the stack's MCP
+        config names (``notes_file``), else $ASYNCROSCOPY_INSTRUMENT_NOTES.
 
-        outputs/ is not tracked by git, so a team that wants its INSTRUMENT.md versioned points
-        this at a file in the repo (e.g. configs/instrument_notes/raman.md); it is read as well as
-        the memory folder's, and no INSTRUMENT.md is seeded into the memory folder then.
+        outputs/ is not tracked by git, so a team that wants its notes versioned names a file in the repo
+        (e.g. configs/instrument_notes/raman.md); it is read as well as the memory folder's, and no notes are
+        seeded into the memory folder then.
         """
-        path = settings.get().instrument_notes
+        path = self.notes_file or settings.get().instrument_notes
         return Path(path) if path and Path(path).is_file() else None
 
     # reading
@@ -176,7 +201,8 @@ class Memory:
         lines = [
             "# Instrument",
             "",
-            "Seeded from the MCP tool list on " + time.strftime("%Y-%m-%d") + ". Edit it: agents read the sections that match their task.",
+            "Seeded from the MCP tool list" + (f" of {self.stack} ({'simulated' if self.simulated else 'hardware'})" if self.stack else "")
+            + " on " + time.strftime("%Y-%m-%d") + ". Edit it: agents read the sections that match their task.",
             "",
             "## Devices",
             "",
@@ -207,6 +233,9 @@ class Memory:
         with _WRITE_LOCK:
             if not self.instrument_file.exists():
                 _atomic_write(self.instrument_file, "\n".join(lines))
+        if self.stack is not None and self.unscoped_instrument_file.is_file():
+            print(f"[memory] {self.unscoped_instrument_file} names no stack, so it is not read for {self.stack}; this stack's notes "
+                  f"are {self.instrument_file}: move what is true of this stack there", file=sys.stderr, flush=True)
         return True
 
     def add_lesson(self, lesson: str) -> str:

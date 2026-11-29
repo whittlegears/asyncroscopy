@@ -103,6 +103,9 @@ class Discovery:
             "stack_id": server.stack_id,
             # Draft workflows only run where this is true.
             "simulated": simulated,
+            # The instrument notes this stack's config names (mcp.instrument_notes), which agents read in place of the
+            # ones seeded for this stack_id; None when it names none.
+            "instrument_notes": server.config.instrument_notes,
             "urls": dict(self.urls),
             "command_timeout_s": server.command_timeout_s,
             "job_devices": server.jobs.devices(),

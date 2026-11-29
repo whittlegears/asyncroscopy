@@ -27,6 +27,11 @@ argument_hints:
   # The old AutoScriptSTAGE._write_position (06937bd and edf0d7e stage_autoscript.py) keeps a NaN tilt in place but
   # sends a NaN x, y or z to absolute_move. Stage ranges are not known here, so only finite x, y, z are required.
   AutoScriptMicroscope.move_stage: {args: [{name: position, elements: [x, y, z, alpha, beta], units: [m, m, m, deg, deg], finite: [true, true, true, false, false]}]}
+  # The image size attribute tools (mcp.attribute_tools). The SCAN and CAMERA devices give imsize no Tango limits and
+  # say it "should match an AutoScript ImageSize preset" (edf0d7e hardware/scan.py, detectors/camera.py); these are the
+  # presets of AutoScript 1.17 (stubs/AutoScript_v_1.17, autoscript_tem_microscope_client enumerations.ImageSize).
+  SCAN.set_imsize: {args: [{name: value, units: px, enum: [128, 256, 512, 1024, 2048, 4096]}]}
+  CAMERA.set_imsize: {args: [{name: value, units: px, enum: [128, 256, 512, 1024, 2048, 4096]}]}
   # Not here: EELS.set_eels_dispersion. Its valid indices come from the EELS server (get_available_dispersions), and
   # nothing in the old code or this repository gives them. Add {args: [{enum: [...]}]} once a person reads them.
 

@@ -114,6 +114,9 @@ class MCPConfig:
     beam_path: dict | None = None
     # mcp.command_timeout_s: how long one device command may take. None means the server's default (COMMAND_TIMEOUT_MILLIS).
     command_timeout_s: float | None = None
+    # mcp.instrument_notes: the stack's instrument notes file, which notes_for reads and endpoint_info reports. '' means
+    # the notes seeded for the stack (asyncroscopy.agents.memory).
+    instrument_notes: str = ''
     # mcp.never: {class or "*": [command names or globs]} that no endpoint runs.
     never: dict[str, list[str]] = field(default_factory=dict)
     # An older config's mcp.blocked_functions: as before, kept from the agent endpoint only (build_command adds it to
@@ -190,6 +193,18 @@ def _command_timeout(mcp: dict, path) -> float | None:
     if not seconds > 0:
         raise ConfigError([f'{path}: mcp.command_timeout_s must be a number of seconds over 0, got {value!r}'])
     return seconds
+
+
+def _instrument_notes(mcp: dict, path) -> str:
+    """mcp.instrument_notes, the stack's notes file (relative paths from the project directory), which must exist;
+    '' when the config names none (notes_for then reads the notes seeded for the stack)."""
+    name = mcp.get('instrument_notes')
+    if not name:
+        return ''
+    file = Path(name) if Path(name).is_absolute() else PROJECT_DIR / name
+    if not file.is_file():
+        raise ConfigError([f'{path}: mcp.instrument_notes {name}: no such file (looked for {file})'])
+    return str(file)
 
 
 def _preconditions(mcp: dict, path) -> dict:
@@ -297,6 +312,7 @@ def load_config(path: Path) -> Config:
             job_limits={str(k): float(v) for k, v in (mcp.get('job_limits') or {}).items() if v not in (None, '')},
             **_preconditions(mcp, path),
             command_timeout_s=_command_timeout(mcp, path),
+            instrument_notes=_instrument_notes(mcp, path),
             never={str(k): [str(c) for c in v] for k, v in (mcp.get('never') or {}).items()},
             agent_never=dict(mcp.get('agent_never') or {}),
             allow_remote_bind=mcp.get('allow_remote_bind') is True,
@@ -417,6 +433,8 @@ def build_command(config: Config) -> list[str]:
         command.extend(['--never-json', json.dumps(never)])
     if config.mcp.command_timeout_s is not None:
         command.extend(['--command-timeout-s', str(config.mcp.command_timeout_s)])
+    if config.mcp.instrument_notes:
+        command.extend(['--instrument-notes', config.mcp.instrument_notes])
     if config.mcp.allow_remote_bind:
         command.append('--allow-remote-bind')
     if config.mcp.auth is not None:

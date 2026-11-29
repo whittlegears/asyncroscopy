@@ -30,13 +30,16 @@ class MemoryTools:
     @tool(annotations={"readOnlyHint": True})
     def notes_for(self, request: str, budget: int = 1500) -> dict[str, Any]:
         """For agent programs, not models: this instrument's notes most relevant to a request, chosen as
-        asyncroscopy's own agents choose them. Sources: INSTRUMENT.md by section, LESSONS.md one lesson each,
+        asyncroscopy's own agents choose them. Sources: this stack's instrument notes by section (the file
+        mcp.instrument_notes names, else the ones seeded for this stack_id), LESSONS.md one lesson each,
         experiments/<page> summaries. Data keys and ids are replaced by placeholders. budget: characters, at
         most 4000. Returns notes ([{source, text}], best first) and text (them written out, "" if none)."""
         from asyncroscopy.agents.catalog import ToolCatalog
         from asyncroscopy.agents.memory import Memory
 
-        memory = Memory.from_env()
+        # This stack's notes only: a twin's are never read for a real instrument, nor one stack's for another.
+        memory = Memory.from_env({"stack_id": self.server.stack_id, "simulated": self.server.stack_simulated(),
+                                  "instrument_notes": self.server.config.instrument_notes})
         # An instrument no agent has run on yet still has notes to give: INSTRUMENT.md seeded from this endpoint's
         # own tools, as an agent's first run would (never over a person's edits or a team's shared notes).
         if not memory.instrument_file.exists() and memory.shared_instrument_file() is None:

@@ -619,9 +619,9 @@ class TestMCPRegistration:
             "run_job": {}}}
         monkeypatch.setattr(server.discovery, "endpoint_info", lambda: info)
         found = server.memory.notes_for("which job devices run a Mapper plan")
-        notes = tmp_path / "memory" / "INSTRUMENT.md"
-        assert notes.exists() and "Mapper" in notes.read_text(encoding="utf-8")
-        assert found["notes"] and found["notes"][0]["source"] == "INSTRUMENT.md"
+        notes = tmp_path / "memory" / "instruments" / "hardware_tango_localhost_1234.md"  # this stack's own, never a twin's
+        assert notes.exists() and "Mapper" in notes.read_text(encoding="utf-8") and "tango://localhost:1234 (hardware)" in notes.read_text(encoding="utf-8")
+        assert found["notes"] and found["notes"][0]["source"] == notes.name
         notes.write_text("# Instrument\n\n## Limits\n\n- a person's own words\n", encoding="utf-8")
         server.memory.notes_for("limits")
         assert "a person's own words" in notes.read_text(encoding="utf-8")  # never written over

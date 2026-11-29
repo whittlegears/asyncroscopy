@@ -29,12 +29,84 @@ mcp:
   # Optional Tango command allowlist. Leave empty to include every command. Entries may be "command" or "Class.command".
   # list_devices, list_data and view_data are always included.
   include_only_functions: []
-  # Writable attributes offered as set_ and get_ tools, as Class.attribute globs; as in configs/mcp.yaml.
-  attribute_tools: [EELS.exposure_time, EELS.number_of_frames]
-  # Tool descriptions for commands whose device gives none (the EELS device of 06937bd gives none), added to an
-  # attribute tool's own. {command_timeout_s} becomes the bridge's command timeout.
+  # attribute_tools, instrument_notes and descriptions as in configs/mcp.yaml (the same stack); keep them the same.
+  # Writable attributes offered as set_<attribute> and get_<attribute> tools, as Class.attribute globs. A direct write
+  # skips the checks of a device's own commands, so name each one. The microscope's older servers keep their acquisition
+  # settings only as attributes, which the microscope device reads when it acquires (initial-testing edf0d7e:
+  # detectors/eds.py, detectors/camera.py, hardware/scan.py, detectors/eels.py). Tango limits of each, in its attribute
+  # config, as the device code sets them (a Tango database entry can change them): EDS.exposure_time 1e-6..100 s, CAMERA.exposure_time 1e-7..10 s, SCAN.dwell_time 1e-9..10 s,
+  # EELS.exposure_time 1e-6..5 s, EELS.number_of_frames 1..5. SCAN.imsize and CAMERA.imsize have none: the
+  # preconditions file limits them to the AutoScript ImageSize presets.
+  attribute_tools: [EDS.exposure_time, CAMERA.exposure_time, CAMERA.imsize, SCAN.dwell_time, SCAN.imsize, EELS.exposure_time, EELS.number_of_frames]
+  # This stack's instrument notes, which notes_for reads and endpoint_info reports to agents in place of the notes
+  # seeded from the tool list (a twin's notes are never read here).
+  instrument_notes: configs/instrument_notes/spectra300.md
+  # Tool descriptions for commands whose device gives none, added to an attribute tool's own. The older servers send
+  # no command descriptions (their docstrings stay in Python), so each line says what the command's code does
+  # (initial-testing edf0d7e: electron_microscope.py, auto_script.py, hardware/corrector.py, aperture.py, data/data.py,
+  # detectors/eels.py). {command_timeout_s} becomes the bridge's command timeout.
   descriptions:
+    AutoScriptMicroscope.auto_focus: "In STEM mode, run AutoScript OptiSTEM with method C1A1: it corrects defocus C1 and two-fold astigmatism A1. Outside STEM mode this server's code fails."
+    AutoScriptMicroscope.Connect: "Connect to AutoScript again and reopen the settings devices (eds, stage, scan, camera, data). Use after a fault."
+    AutoScriptMicroscope.acquire_spectrum: "Acquire one EDS spectrum (Super-X) at the EDS device's exposure_time, taken as live time, and return its DATA/Tiled key. detector_name is the settings device, such as 'eds'."
+    AutoScriptMicroscope.acquire_scanned_image: "Acquire a STEM image with the named scanning detectors (empty: haadf) at the SCAN device's dwell_time, imsize and scan_region, and return its DATA/Tiled key. It takes at least imsize x imsize x dwell_time."
+    AutoScriptMicroscope.acquire_scanned_data_advanced: "Acquire a 4D STEM data set on the BM-Ceta camera at the SCAN device's dwell_time, imsize and scan_region, and return its DATA/Tiled key."
+    AutoScriptMicroscope.acquire_camera_image: "Acquire a camera image with the CAMERA device's camera_detector, exposure_time, imsize, readout_area, frame_combining and electron_counting, and return its DATA/Tiled key."
+    AutoScriptMicroscope.get_image_data_cached: "Return the metadata and a small preview of an earlier acquisition of this server, by index into its last 64 keys (0 is the oldest)."
+    AutoScriptMicroscope.place_beam: "Park the beam at [x, y], in relative scan coordinates 0 to 1."
+    AutoScriptMicroscope.place_beam_list: "Park the beam at each (x, y) pair of a flat list in turn, in relative scan coordinates 0 to 1. It does not wait or acquire at a point."
+    AutoScriptMicroscope.set_column_valves: "Open ('open') or close ('close') the column valves."
+    AutoScriptMicroscope.blank_beam: "Blank the beam."
+    AutoScriptMicroscope.unblank_beam: "Unblank the beam."
+    AutoScriptMicroscope.set_defocus: "Set the defocus, in m."
+    AutoScriptMicroscope.get_defocus: "Read the defocus, in m."
+    AutoScriptMicroscope.set_fov: "Set the scan field of view for the next acquisition, in m."
+    AutoScriptMicroscope.get_fov: "Read the scan field of view, in m."
+    AutoScriptMicroscope.set_image_shift: "Set [x, y] in m: the beam shift in STEM mode, else the image shift."
+    AutoScriptMicroscope.get_image_shift: "Read [x, y] in m: the beam shift in STEM mode, else the image shift."
+    AutoScriptMicroscope.set_beam_tilt: "Set the beam tilt [x, y], in rad."
+    AutoScriptMicroscope.get_beam_tilt: "Read the beam tilt [x, y], in rad."
+    AutoScriptMicroscope.set_diffraction_shift: "Set the image-shift deflector to [x, y] when the projector is in Diffraction mode; otherwise it does nothing."
+    AutoScriptMicroscope.get_diffraction_shift: "Read the image-shift deflector [x, y] when AutoScript's optical mode reads Diffraction; otherwise [0, 0]."
+    AutoScriptMicroscope.get_parameters: "Read the microscope state as JSON: vacuum, column valves, accelerator, acceleration voltage, optical, illumination and projector modes, spot size, beam stopper, blanker, EFTEM, apertures, deflectors; in STEM also scan rotation and field of view."
+    AutoScriptMicroscope.set_screen: "Insert ('in') or retract ('out') the viewing screen."
+    AutoScriptMicroscope.calibrate_screen_current: "Step the monochromator focus from 10 to 150 in 15 steps of about 1 s, measure the screen current at each, fit it and put the focus back. set_screen_current uses the fit."
+    AutoScriptMicroscope.set_screen_current: "Set the monochromator focus that gives this screen current, in pA, from the fit (it runs calibrate_screen_current first when there is none)."
+    AutoScriptMicroscope.get_screen_current: "Measure the screen current, in pA."
+    AutoScriptMicroscope.get_stage: "Read the stage position [x, y, z, alpha, beta], in m and degrees, from the stage device."
+    AutoScriptMicroscope.move_stage: "Move the stage to [x, y, z, alpha, beta], in m and degrees, through the stage device. A NaN tilt stays where it is."
+    AutoScriptMicroscope.register_stage: "Read the stage device's position and discard it: on this server it changes nothing. Use get_stage."
+    CORRECTOR.get_info: "Return the CEOS corrector server's getInfo reply, as JSON."
+    CORRECTOR.measure_c1a1: "Ask the CEOS corrector server to measure C1 and A1 (its measureC1A1 call); returns its reply as JSON."
+    CORRECTOR.acquire_tableau: "Run a CEOS tableau. The argument is one string 'type angle', such as 'Fast 18'; returns the CEOS reply as JSON."
+    CORRECTOR.correct_aberration: "Set one aberration on the CEOS corrector. The argument is one string 'name value [value]', such as 'A1 0.00078 0.00027'; returns the CEOS reply as JSON."
+    CORRECTOR.reconnect: "Check the TCP connection to the CEOS server again; the device goes ON or FAULT."
+    CORRECTOR.set_aberrations_coeff_sim: "Keep a JSON set of aberrations in this server only, for simulation; nothing goes to the corrector."
+    CORRECTOR.get_aberrations_coeff_sim: "Return the JSON that set_aberrations_coeff_sim kept; fails when none was kept."
+    AutoScriptAPERTURE.insert: "Insert the aperture mechanism this device selects (its mechanism attribute)."
+    AutoScriptAPERTURE.retract: "Retract the aperture mechanism this device selects (its mechanism attribute)."
+    AutoScriptAPERTURE.enable: "Enable the aperture mechanism this device selects (its mechanism attribute)."
+    AutoScriptAPERTURE.disable: "Disable the aperture mechanism this device selects (its mechanism attribute)."
+    AutoScriptAPERTURE.reset_positions: "Call AutoScript reset_positions on the aperture mechanism this device selects."
+    DATA.get_config: "Return the DATA device's Tiled host, port, URI, save path and server status, as JSON."
+    DATA.configure: "Set the DATA device's host, port or save_path from a JSON object; returns get_config."
+    DATA.start_tiled_server: "Start a Tiled server on the save path, unless one runs; returns get_config."
+    DATA.stop_tiled_server: "Stop the Tiled servers this device started; returns get_config."
+    DATA.register_path: "Register one acquisition file with Tiled; returns its key."
+    DATA.register_save_path: "Register every file in the save path with Tiled once; returns JSON."
+    EDS.set_exposure_time: "The live time of one EDS spectrum: counts grow with it. One spectrum takes at least this long: keep it well under the bridge's {command_timeout_s} s wait."
+    CAMERA.set_exposure_time: "One camera image takes at least this long: keep it well under the bridge's {command_timeout_s} s wait."
+    CAMERA.set_imsize: "Camera image width in pixels, one of the AutoScript image size presets."
+    SCAN.set_dwell_time: "One scanned image takes at least imsize x imsize x dwell_time: keep that well under the bridge's {command_timeout_s} s wait."
+    SCAN.set_imsize: "Scanned image width and height in pixels, one of the AutoScript image size presets."
+    EELS.initialize_eels: "Put the Gatan filter in spectroscopy mode and check the EELS hardware; true when it worked."
     EELS.acquire_eels_spectrum: "Acquire one EELS spectrum at this device's exposure_time and number_of_frames, and return its DATA/Tiled key. The Gatan filter must be in spectroscopy mode: initialize_eels sets it."
+    EELS.get_available_dispersions: "Return the dispersions the Gatan server offers, with their indices."
+    EELS.get_eels_dispersion: "Read the dispersion as [index, eV per channel]."
+    EELS.set_eels_dispersion: "Select a dispersion by its index (get_available_dispersions)."
+    EELS.get_eels_aperture: "Read the EELS entrance aperture."
+    EELS.set_eels_aperture: "Select an EELS entrance aperture by its index (get_available_apertures)."
+    EELS.get_available_apertures: "Return the EELS entrance apertures and their indices."
     EELS.set_exposure_time: "One spectrum takes about exposure_time x number_of_frames plus readout: keep that well under the bridge's {command_timeout_s} s wait."
     EELS.set_number_of_frames: "One spectrum takes about exposure_time x number_of_frames plus readout: keep that well under the bridge's {command_timeout_s} s wait."
   # Optional JSONL log of tool calls. Empty disables it.

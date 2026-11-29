@@ -88,6 +88,7 @@ class ServerConfig:
     agent_profile: str | None = None  # agent profile file whose tool selection endpoint_info reports
     argument_hints: dict[str, dict] = field(default_factory=dict)  # the preconditions file's: args for commands that declare none
     beam_path: dict = field(default_factory=dict)  # the preconditions file's, checked (components.preconditions.check_beam_path)
+    instrument_notes: str | None = None  # mcp.instrument_notes: this stack's notes file (asyncroscopy.agents.memory)
 
     def high_overrides(self) -> dict[str, str]:
         """The mcp.safety.risk patterns that mark commands high: what a job's dry run must record, not pass through."""
@@ -125,6 +126,7 @@ class MCPServer:
         beam_path: dict | None = None,
         command_timeout_s: float | None = None,
         never: dict[str, list[str]] | None = None,
+        instrument_notes: str | None = None,
     ) -> None:
         """
         Args:
@@ -173,6 +175,8 @@ class MCPServer:
             command_timeout_s: How long one device command may take. None: COMMAND_TIMEOUT_MILLIS.
             never: {Tango class or "*": [command names or Class.command globs]} that no endpoint runs, as for
                 ``policy.hard_blocked``: the agent endpoint lists and refuses them, the others do not serve them.
+            instrument_notes: This stack's instrument notes file, which notes_for reads and endpoint_info reports
+                (``asyncroscopy.agents.memory``). None: the notes seeded for this stack_id, or $ASYNCROSCOPY_INSTRUMENT_NOTES.
         """
         if endpoint_role not in ENDPOINT_ROLES:
             raise ValueError(f"endpoint_role must be one of {ENDPOINT_ROLES}, got {endpoint_role!r}")
@@ -189,6 +193,7 @@ class MCPServer:
             job_limits=limits, trace_follow=list(trace_follow or ([str(Path(trace_path).parent)] if trace_path else [])),
             verbose=verbose, auth=auth, agent_profile=agent_profile or None,
             argument_hints=dict(argument_hints or {}), beam_path=preconditions.check_beam_path(beam_path),
+            instrument_notes=str(Path(instrument_notes).resolve()) if instrument_notes else None,
         )
         # A given database replaces the Tango database lookup. asyncroscopy.testing passes a device list this way.
         self.database = database if database is not None else Database(tango_host, tango_port)
@@ -866,6 +871,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--argument-hints-json", default="{}", help='{"Class.command" glob: {"args": [...]}}: args for commands whose device declares none.')
     parser.add_argument("--beam-path-json", default="", help='{"state_command", "blocked_when"}: what blocks an acquisition; empty: the defaults.')
     parser.add_argument("--never-json", default="{}", help='{"Class" or "*": [command, ...]}: commands no endpoint runs.')
+    parser.add_argument("--instrument-notes", default="", help="This stack's instrument notes file for notes_for; empty: the notes seeded for this stack.")
     parser.add_argument("--command-timeout-s", type=float, default=None, help="How long one device command may take; default: COMMAND_TIMEOUT_MILLIS.")
     parser.add_argument("--allow-remote-bind", action="store_true", help="Bind 0.0.0.0 even when the stack is not simulated; otherwise such a stack binds 127.0.0.1.")
     parser.add_argument("--auth-json", default="", help="The MCP config's auth section (bearer-token verification); empty: none.")
@@ -965,7 +971,7 @@ def main(argv: list[str] | None = None) -> int:
         permissions_file=args.permissions_file or None, approval_ttl_s=args.approval_ttl_s,
         attribute_tools=json.loads(args.attribute_tools_json), descriptions=json.loads(args.descriptions_json),
         argument_hints=json.loads(args.argument_hints_json), beam_path=json.loads(args.beam_path_json) if args.beam_path_json else None,
-        command_timeout_s=args.command_timeout_s, never=json.loads(args.never_json),
+        command_timeout_s=args.command_timeout_s, never=json.loads(args.never_json), instrument_notes=args.instrument_notes or None,
     )
     if args.transport == "streamable-http":
         print(f"Starting {args.name} at http://{args.http_host}:{args.http_port}/mcp for Tango DB {args.tango_host}:{args.tango_port}", flush=True)
