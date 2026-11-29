@@ -25,7 +25,9 @@ from asyncroscopy.data.views import (
     _png,
     _read,
     _real,
+    candidates_of,
     energy_axis,
+    is_tentative,
     line_kind,
     line_peaks as _line_peaks,
     register_kind,
@@ -158,6 +160,7 @@ def _artefact(energy: float, stronger: list[float], tolerance: float) -> str:
 
 def note_elements(note: str) -> set[str]:
     """The elements a peak's note says could make it: none for an escape, sum or unidentified peak."""
+    note = candidates_of(note)
     if not note or note == ZERO_PEAK_NOTE or note.startswith(("possible", "unidentified")):
         return set()
     return {c.strip().split(" ")[0] for c in note.split(",") if c.strip()}
@@ -200,7 +203,13 @@ def _reading(rows: list[PeakRow], total: float) -> list[str]:
     if likely:
         # The ranking says which elements the peaks point to, strongest first.
         # It is still only a reading of the peaks, and a light element can hide.
-        return [f"elements most consistent with these peaks (the share of the peak signal each one explains): {likely}"]
+        lines = [f"elements most consistent with these peaks (the share of the peak signal each one explains): {likely}"]
+        firm = set().union(*(note_elements(r[4]) for r in rows if not is_tentative(r[4])))
+        weak = sorted(set().union(*(note_elements(r[4]) for r in rows if is_tentative(r[4]))) - firm)
+        if weak:
+            lines.append(f"tentative, from weak peaks only (too few counts above the background to be sure): {', '.join(weak)}; "
+                         "say these are possible, not found, or acquire longer")
+        return lines
     # Say so when no peak is a real line, or the data rows get read as lines.
     return [f"no X-ray line of any element detected above noise at this exposure (total {_fmt(total)} counts); "
             "a longer exposure is needed to rule elements out"]
@@ -220,7 +229,7 @@ def plot_label(note: str) -> str:
     if not note_elements(note):
         return ""
     names: list[str] = []
-    for candidate in note.split(","):
+    for candidate in candidates_of(note).split(","):
         element, _, line = candidate.strip().partition(" ")
         name = f"{element} {line[:1]}".strip()
         if name not in names:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 
 import numpy as np
@@ -164,20 +165,20 @@ def test_the_detector_windows_continuum_rise_is_not_read_as_oxygen_but_real_line
     rows = eds.line_peaks(energies, counts, axis)
     named = set().union(*(eds.note_elements(row[4]) for row in rows))
     assert "C" in named and not named & {"O", "F"}
-    assert any(row[4] == eds.WINDOW_RISE_NOTE for row in rows)
+    assert any(eds.candidates_of(row[4]) == eds.WINDOW_RISE_NOTE for row in rows)
 
     # A spectrum whose only peak is the rise says no element was found.
     attrs = {"energy_offset_ev": float(energies[0]), "energy_dispersion_ev": float(energies[1] - energies[0]), "detector": "eds"}
     rise_only = counts.copy()
     rise_only[energies < 400.0] = np.random.default_rng(2).poisson(2.0, int((energies < 400.0).sum()))
-    assert [row[4] for row in eds.line_peaks(energies, rise_only, axis)] == [eds.WINDOW_RISE_NOTE]
+    assert [eds.candidates_of(row[4]) for row in eds.line_peaks(energies, rise_only, axis)] == [eds.WINDOW_RISE_NOTE]
     text = views.view(Recorded(counts.shape, attrs, values=rise_only), "rise.h5", "text")[0]["text"]
     assert "no X-ray line of any element detected" in text and "consistent with these peaks" not in text
 
     oxygen = counts + np.random.default_rng(1).poisson(900.0 * np.exp(-0.5 * ((energies - 525.0) / (eds.eds_fwhm_ev(525.0) / 2.355)) ** 2) / 5.0)
     rows = eds.line_peaks(energies, oxygen, axis)
     assert "O" in set().union(*(eds.note_elements(row[4]) for row in rows))
-    assert not any(row[4] == eds.WINDOW_RISE_NOTE for row in rows)
+    assert not any(eds.candidates_of(row[4]) == eds.WINDOW_RISE_NOTE for row in rows)
 
 
 def test_spectrum_csv_is_binned_by_summing_and_capped():
@@ -466,3 +467,20 @@ def test_likely_elements_rank_the_elements_that_explain_the_most_peak_signal():
     signal = np.random.default_rng(2).poisson(gaussian_spectrum([6404.0])).astype(np.float64)
     summary, _ = views.view(Recorded((2048,), attrs, values=signal), "fe.h5", "text")
     assert "elements most consistent with these peaks" in summary["text"]
+
+
+def test_a_weak_xray_peak_is_named_as_tentative_by_currie_s_determination_limit():
+    # Currie (1968), paired blank, 10 % relative standard deviation: L_Q = 50 (1 + sqrt(1 + B / 12.5)).
+    for background in (0.0, 10.0, 1e4):
+        assert views.currie_limit_q(2 * background) == pytest.approx(50 * (1 + math.sqrt(1 + background / 12.5)))
+    energies = np.arange(0.0, 10000.0, 10.0)
+    axis = Axis(0.0, 10.0, "Energy", "eV")
+    line = lambda centre, area: area * 10.0 * np.exp(-0.5 * ((energies - centre) / 64.0) ** 2) / (64.0 * math.sqrt(2 * math.pi))
+    expected = 50.0 + line(6404.0, 6000.0) + line(8048.0, 330.0)  # a strong Fe K line and a weak Cu K line
+    rows = eds.line_peaks(energies, np.random.default_rng(3).poisson(expected).astype(float), axis)
+    strong = next(r for r in rows if abs(r[0] - 6404.0) < 60)
+    weak = next(r for r in rows if abs(r[0] - 8048.0) < 60)
+    assert "Fe" in eds.note_elements(strong[4]) and not views.is_tentative(strong[4])
+    assert "Cu" in eds.note_elements(weak[4]) and views.is_tentative(weak[4]) and "Currie" in weak[4]
+    reading = " ".join(eds._reading(rows, 1.0))
+    assert "tentative" in reading and "Cu" in reading.split("tentative", 1)[1]

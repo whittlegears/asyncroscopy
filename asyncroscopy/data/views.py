@@ -53,6 +53,11 @@ MAX_GROUPS = 40  # entries listed per level of a container
 MAX_DEPTH = 3
 MAX_PEAKS = 8
 PEAK_SIGMA = 5.0  # a peak's counts within its FWHM must stand this many sigmas above the background
+# A count peak below Currie's determination limit L_Q has more than 10 % relative standard deviation in its net counts
+# (L. A. Currie, Anal. Chem. 40 (1968) 586): it is real (PEAK_SIGMA is above Currie's detection limit of about
+# 4.65 sigma) but too weak to name an element with confidence, so its note says the identification is tentative.
+QUANTIFICATION_RSD = 0.10
+TENTATIVE = "; tentative: "  # what comes after it in a peak's note is the evidence, not candidate lines
 MAX_STRINGS = 50
 IMAGE_GROUPS = ("image", "tiles", "channels")  # looked at first, so a run's pictures come before its spectra
 SPECTRUM_GROUPS = ("spectrum_image", "spectrum", "spectra")
@@ -492,6 +497,16 @@ class Peak:
     index: int  # channel in the values given
     net: float  # counts above the background within half a FWHM each side
     significance: float  # net divided by its noise
+    limit_q: float | None = None  # Currie's L_Q in counts for count data; None when the data are not counts
+
+
+def currie_limit_q(variance_zero: float, rsd: float = QUANTIFICATION_RSD) -> float:
+    """Currie's determination limit L_Q: the net counts whose standard deviation is ``rsd`` of them, when the net
+    count has variance ``variance_zero`` at zero signal (the background and the error of its estimate). From
+    L_Q = k sqrt(L_Q + variance_zero) with k = 1 / rsd. For a paired blank and rsd 0.1 this is Currie's
+    50 (1 + sqrt(1 + B / 12.5)), about 14.1 sqrt(B) for a large background B."""
+    k2 = 1.0 / (rsd * rsd)
+    return k2 / 2.0 * (1.0 + math.sqrt(1.0 + 4.0 * max(variance_zero, 0.0) / k2))
 
 
 def find_peaks(values: np.ndarray, fwhm_channels: Any = 3.0, limit: int = MAX_PEAKS) -> list[Peak]:
@@ -550,10 +565,11 @@ def find_peaks(values: np.ndarray, fwhm_channels: Any = 3.0, limit: int = MAX_PE
         if counts:  # exact Poisson tail as a z-score, since sparse counts have heavier tails than a Gaussian
             expected = max(under, 0.5)
             z = float(norm.isf(max(poisson.sf(round(expected + net) - 1, expected), 1e-300))) / math.sqrt(spread)
+            limit_q = currie_limit_q(max(under, 0.0) * spread)
         else:
-            z = net / (scatter * math.sqrt(channels * spread))
+            z, limit_q = net / (scatter * math.sqrt(channels * spread)), None
         if net > 0 and z > PEAK_SIGMA:
-            peaks.append(Peak(int(i), float(net), z))
+            peaks.append(Peak(int(i), float(net), z, limit_q))
     return sorted(peaks, key=lambda p: p.significance, reverse=True)[:limit]
 
 
@@ -595,10 +611,23 @@ def line_peaks(x: np.ndarray, y: np.ndarray, axis: Axis, step: int = 1, domain: 
     peak width and the notes; without one a peak is a few channels wide and has none.
     """
     fwhm = domain.width_channels(x, axis, step) if domain is not None else 3.0
-    rows: list[PeakRow] = [(float(x[peak.index]), peak.net, peak.significance, peak.index, "") for peak in find_peaks(y, fwhm)]
+    peaks = find_peaks(y, fwhm)
+    rows: list[PeakRow] = [(float(x[peak.index]), peak.net, peak.significance, peak.index, "") for peak in peaks]
     if domain is not None:
         rows = domain.name_peaks(rows, x, y, axis, step, fwhm)
+    weak = {p.index: p.limit_q for p in peaks if p.limit_q is not None and p.net < p.limit_q}
+    rows = [(e, net, sig, i, note + f"{TENTATIVE}net {_fmt(net)} counts, below the Currie determination limit {_fmt(weak[i])}"
+             if i in weak else note) for e, net, sig, i, note in rows]
     return sorted(rows, key=lambda row: row[1], reverse=True)
+
+
+def candidates_of(note: str) -> str:
+    """A peak's note without the evidence that ``line_peaks`` adds to a weak peak."""
+    return note.split(TENTATIVE, 1)[0]
+
+
+def is_tentative(note: str) -> bool:
+    return TENTATIVE in note
 
 
 MARK_GAP = 0.06  # labels closer than this share of the x range go on separate rows

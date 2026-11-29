@@ -496,7 +496,9 @@ class ScanningBeamInstrument(Instrument):
             detector_list = [str(self.default_scan_detector)]
         scan = self._detector_proxies.get('scan')
         region = list(check_scan(scan.imsize, scan.dwell_time, list(scan.scan_region)))  # a bad scan is refused before it reaches the instrument
-        return self._acquire_scanned_image(scan.imsize, scan.dwell_time, detector_list, region, scan.output_format)
+        key = self._acquire_scanned_image(scan.imsize, scan.dwell_time, detector_list, region, scan.output_format)
+        self._image_frame = (key, region)  # the part of the field that a later beam point can refer to
+        return key
 
     @command(dtype_in=DevVarFloatArray, dtype_out=None, doc_in=':param position: [x, y] as fractions of the current image, each from 0 to 1: x from the left edge, y from the top; '
                     '[0.5, 0.5] is the centre. Not metres and not pixels: a feature at column c, row r of a W x H image is [c / W, r / H].',
@@ -513,7 +515,7 @@ class ScanningBeamInstrument(Instrument):
                 f"place_beam takes [x, y] as fractions of the current image (0 to 1, [0.5, 0.5] is the centre), got [{x:g}, {y:g}]. "
                 "To put the beam on a stage point given in metres (a find_features x_m, y_m), call place_beam_at with it."
             )
-        self._place_beam(position)
+        self._place_in_frame("place_beam", [x, y])
 
     @command(risk="low", role="beam.blank", stop=True)
     @hardware_call(serialized=False)  # never waits for a running command because blanking is the safe state
@@ -611,8 +613,22 @@ class ScanningBeamInstrument(Instrument):
             raise ValueError(f"[{float(position[0]):.4g}, {float(position[1]):.4g}] m is outside the current {fov:.3g} m field of view. "
                              f"To measure there, call move_stage with {{\"position\": {json.dumps(there)}}} (the stage keeps its z and tilts), "
                              "then place_beam_at with the same position")
-        self._place_beam(fraction)
+        self._place_in_frame("place_beam_at", fraction)
         return fraction
+
+    def _place_in_frame(self, what: str, fraction: list[float]) -> None:
+        """Park the beam at ``fraction`` of the field. Refuse a point outside the part of the field that the last image
+        covered (its scan_region): that point is not in the image the caller looked at. With no image yet, the whole field."""
+        key, region = getattr(self, "_image_frame", None) or (None, [0.0, 0.0, 1.0, 1.0])
+        left, top, width, height = (float(v) for v in region)
+        x, y = (float(v) for v in list(fraction)[:2])
+        eps = 1e-9  # float noise of fractions that come through Tango
+        if not (left - eps <= x <= left + width + eps and top - eps <= y <= top + height + eps):
+            raise ValueError(f"{what}: [{x:.4g}, {y:.4g}] (fractions of the whole field) is outside the region of the last image "
+                             f"{key}: x must be {left:.4g} to {left + width:.4g} and y {top:.4g} to {top + height:.4g}. Pixel (c, r) "
+                             f"of that W x H image is [{left:.4g} + {width:.4g} * c / W, {top:.4g} + {height:.4g} * r / H]. Pick a point "
+                             "in that image, or take an image of the region that holds the point first; the beam did not move")
+        self._place_beam([x, y])
 
     @command(dtype_out=DevString, risk="low", role="setting.read")
     @hardware_call()

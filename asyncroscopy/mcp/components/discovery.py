@@ -5,6 +5,7 @@ All four read the tool descriptors built at discovery (``asyncroscopy.mcp.descri
 
 from __future__ import annotations
 
+import math
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -107,21 +108,32 @@ class Discovery:
         return sorted(n for n in self.server.registered if n not in hidden and self.server.may_call(n))
 
     @tool()
-    def find_tools(self, query: str = "", limit: int = 40) -> dict[str, Any]:
+    def find_tools(self, query: str = "", limit: int = 10) -> dict[str, Any]:
         """Every tool this instrument offers, including ones not in your tool list. query: words to look for in a
-        tool's name or description (empty lists them all). Each match has its description and its arguments.
-        Run one with call_tool."""
+        tool's name or description (empty lists them all); the best matches come first, and a tool needs only one
+        of the words. Each match has its description and its arguments. Run one with call_tool."""
         server = self.server
-        words = [w for w in re.split(r"\W+", query.lower()) if w]
-        matches = []
+        words = {w for w in re.split(r"[\W_]+", query.lower()) if w}
+        tools = []
         for name in self.call_tool_reaches():
             registered = server.registered[name]
             description = (registered.description or "").strip()
-            text = f"{name.lower()} {description.lower()}"
-            if words and not all(w in text for w in words):
+            tools.append((name, registered, description, f"{name.lower()} {description.lower()}"))
+        # Each found word counts log((N + 1) / number of tools that have it), the inverse document frequency of text
+        # search: a rare word counts much, and a word that almost every tool has ("the", "set") counts almost nothing.
+        # So the score is the number of words found, each weighed by how much it tells.
+        weight = {w: math.log((len(tools) + 1) / max(1, sum(w in t[3] for t in tools))) for w in words}
+        ranked = []
+        for name, registered, description, text in tools:
+            found = [w for w in words if w in text]
+            if words and not found:
                 continue
-            matches.append({"name": name, "description": description.splitlines()[0][:300] if description else "",
-                            "arguments": sorted((registered.parameters or {}).get("properties", {}))})
+            exact = query.strip().lower() == name.lower()
+            ranked.append(((exact, sum(weight[w] for w in found), len(found), sum(w in name.lower() for w in found)), name, registered, description))
+        ranked.sort(key=lambda r: r[0], reverse=True)  # the exact name first, then the score, then more words, then words in the name
+        matches = [{"name": name, "description": description.splitlines()[0][:300] if description else "",
+                    "arguments": sorted((registered.parameters or {}).get("properties", {}))}
+                   for _, name, registered, description in ranked]
         return {"count": len(matches), "tools": matches[:max(1, int(limit))],
                 **({"note": f"{len(matches) - int(limit)} more: narrow the query"} if len(matches) > int(limit) else {})}
 

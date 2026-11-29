@@ -187,6 +187,23 @@ class TestToolCalls:
         with pytest.raises(ToolError, match="no tool"):
             asyncio.run(server.discovery.call_tool("DigitalTwin_nothing", {}))
 
+    def test_find_tools_ranks_a_natural_query_by_the_words_it_matches(self, server_factory):
+        from fastmcp.tools import Tool
+
+        server = server_factory()
+        docs = {"read_vacuum": "Read the pressure of the column.", "set_dose_limit": "Set the electron dose limit for the sample.",
+                "set_gain": "Set the gain of the detector.", "get_gain": "Read the gain of the detector."}
+        for command, doc in docs.items():
+            wrapper = server._create_wrapper(lambda arg: "ok", cmd_info(), command, "Widget7")
+            server.registered[f"Widget7_{command}"] = Tool.from_function(wrapper, description=doc)
+        found = [t["name"] for t in server.discovery.find_tools("how do I set the dose for this sample", limit=500)["tools"]]
+        assert found[0] == "Widget7_set_dose_limit"  # not every word is in it, and it still comes first
+        assert "Widget7_read_vacuum" in found  # a tool with only a common word ("the") is still listed, last
+        assert found.index("Widget7_read_vacuum") > found.index("Widget7_set_gain")
+        assert server.discovery.find_tools("widget7_get_gain")["tools"][0]["name"] == "Widget7_get_gain"  # the exact name first
+        assert server.discovery.find_tools("gain", limit=1)["note"] == "1 more: narrow the query"
+        assert server.discovery.find_tools("xyzzy")["tools"] == []
+
     def test_only_a_person_continues_a_paused_job(self, server_factory):
         server = server_factory()
 

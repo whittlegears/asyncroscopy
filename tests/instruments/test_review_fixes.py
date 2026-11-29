@@ -382,3 +382,21 @@ def test_a_stale_reading_says_how_old_it_is(autoscript):
     finally:
         release.set()
         worker.join(5)
+
+
+# A beam point must be in the region of the image it refers to
+def test_a_beam_point_outside_the_region_of_the_last_image_is_refused(autoscript):
+    device, client = autoscript
+    device._detector_proxies["scan"].imsize = 4
+    EM.place_beam(device, [0.9, 0.9])  # no image yet: the whole field
+    device._detector_proxies["scan"].scan_region = [0.25, 0.25, 0.5, 0.5]
+    EM.acquire_scanned_image(device, ["haadf"])
+    placed = len(client.writes("optics.paused_scan_beam_position"))
+    with pytest.raises(ValueError, match=r"outside the region of the last image .*x must be 0.25 to 0.75 and y 0.25 to 0.75"):
+        EM.place_beam(device, [0.9, 0.5])
+    stage = [float(v) for v in EM.get_stage(device)]
+    with pytest.raises(ValueError, match="outside the region of the last image"):
+        EM.place_beam_at(device, [stage[0] - 8e-8, stage[1]])  # in the 200 nm field, outside the region scanned
+    assert len(client.writes("optics.paused_scan_beam_position")) == placed  # the beam did not move
+    EM.place_beam(device, [0.6, 0.4])
+    assert len(client.writes("optics.paused_scan_beam_position")) == placed + 1
