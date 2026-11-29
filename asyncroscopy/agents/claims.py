@@ -432,7 +432,7 @@ def _action_claims(answer: str, calls, catalog: ToolCatalog) -> list[Claim]:
     ok = [c for c in calls if c.ok]
     jobs = any(catalog.category(c.name) == "job" for c in ok)
     acquired = jobs or any(catalog.category(c.name) == "acquire" for c in ok)
-    moved = jobs or any(catalog.category(c.name) == "move" or catalog.role(c.name) == "optics.shift" for c in ok)
+    moved = jobs or any(catalog.category(c.name) == "move" for c in ok)  # a stage move or an image shift
     # A job zooms only if its plan images finer than its tiles. A plain map changes nothing.
     magnified = any(catalog.role(c.name) == "optics.fov" or (catalog.category(c.name) == "job" and re.search(r"revisit|zoom|images", json.dumps(c.args, default=str) + str(c.result))) for c in ok)
     claims = []

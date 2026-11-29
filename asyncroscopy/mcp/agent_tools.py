@@ -115,9 +115,14 @@ def _matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name.lower(), pattern.lower())
 
 
+def exact_glob(name: str) -> str:
+    """A glob that matches only ``name``: its *, ? and [ ] put in brackets, as fnmatch and SciAgentGUI read them."""
+    return "".join(f"[{c}]" if c in "*?[]" else c for c in name)
+
+
 def by_role(names: Iterable[str], tools: Mapping[str, Mapping], lists: ToolLists) -> tuple[list[str], tuple[str, ...]]:
     """The device tools among ``names`` whose role is in the profile's ``roles``, in that list's order (then by
-    name), cut to ``max_role_tools``; and the ones the cut left out.
+    name), cut to ``max_role_tools``, each as a glob that matches only it (``exact_glob``); and the names the cut left out.
 
     ``tools``: what endpoint_info says each tool is ({name: {"device", "command", "role"}}): the role the device
     declares, else the one ``action_roles.role_for`` gives. Native tools (no device) and Tango's own State,
@@ -127,8 +132,8 @@ def by_role(names: Iterable[str], tools: Mapping[str, Mapping], lists: ToolLists
     found = sorted((rank[t["role"]], name) for name in set(names) for t in [tools.get(name) or {}]
                    if t.get("device") and t.get("command") not in TANGO_READS | TANGO_ADMIN and t.get("role") in rank)
     picked = [name for _, name in found]
-    cap = lists.max_role_tools
-    return (picked, ()) if cap is None else (picked[:cap], tuple(sorted(picked[cap:])))
+    cap = len(picked) if lists.max_role_tools is None else lists.max_role_tools
+    return [exact_glob(name) for name in picked[:cap]], tuple(sorted(picked[cap:]))
 
 
 def select_agent_tools(names: Iterable[str], has_analysis_url: bool, chosen: list[str] | None = None, lists: ToolLists | None = None,

@@ -168,6 +168,35 @@ def test_no_declared_device_command_of_the_twin_stack_is_other_and_new_roles_kee
     ("set_diffraction_shift", "setting.set", False), ("insert", "setting.set", False), ("configure", "setting.set", False),
     ("indent", "acquire.other", False), ("acquire_eels_spectrum", "acquire.spectrum", False),
     ("revise", "job.revise", True), ("renew_lease", "job.hold", True), ("abort", "job.abort", True),
+    # A read-like name gets a read role; a setter word wins over a server word; register goes by what it registers.
+    ("read_image_shift_limit_m", "optics.read", False), ("read_feedback_on_bool", "setting.read", False),
+    ("read_tiled_server", "setting.read", False), ("check_server", "setting.read", False),
+    ("set_skills_service", "setting.set", False), ("set_refresh_rate", "setting.set", False),
+    ("register_save_path", "data.write", False), ("register_detector", "connection", False),
 ])
 def test_the_rules_place_commands_that_declare_nothing(command, role, envelope):
     assert role_for("AnyDevice", command, envelope=envelope) == role
+
+
+def test_a_rule_read_role_does_not_make_a_command_the_policy_does_not_know_observe():
+    from asyncroscopy.mcp.descriptors import DeviceInfo, describe_command
+
+    tool = describe_command(DeviceInfo("Box", "Box"), "check_server", overrides={}, routine=None, warnings=[])
+    assert tool.action_role == "setting.read" and tool.acts  # the safety policy, not the role rule, says it acts
+
+
+def test_exact_names_are_globs_that_match_only_themselves():
+    from asyncroscopy.mcp.agent_tools import exact_glob
+
+    for name in ("Scope_get_stage", "Odd[1]_read?", "star*_x"):
+        glob = exact_glob(name)
+        assert fnmatch.fnmatchcase(name, glob) and not fnmatch.fnmatchcase(name + "x", glob)
+    assert not fnmatch.fnmatchcase("Odd1_reads", exact_glob("Odd[1]_read?"))
+
+
+def test_categories_follow_what_a_role_does():
+    from asyncroscopy.agents.catalog import ToolCatalog, ToolInfo
+
+    tools = ToolCatalog([ToolInfo("D_aim", "D", "aim", "optics.shift", "high", True), ToolInfo("D_fix", "D", "fix", "optics.aberration", "high", True),
+                         ToolInfo("D_init", "D", "init", "detector.setup", "high", True)])
+    assert [tools.category(n) for n in ("D_aim", "D_fix", "D_init")] == ["move", "aberration", "settings"]

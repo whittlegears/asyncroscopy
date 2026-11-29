@@ -200,3 +200,39 @@ def test_declared_values_match_another_word() -> None:
 def test_find_key_takes_only_the_exact_subject() -> None:
     assert find_key({"image_shift": 1, "diffraction_shift": 2}, ["shift"]) == (None, ["image_shift", "diffraction_shift"])
     assert find_key({"image_shift": 1, "shift": 2}, ["shift"]) == ("shift", [])
+
+
+class ShiftScope(OldScope):
+    """An old server with an image shift: a setter and its getter, and an aim command that takes a stage position."""
+
+    commands = {**OldScope.commands, "set_image_shift": (A, V), "get_image_shift": (V, A), "aim_image_shift": (A, A)}
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.image_shift = [0.0, 0.0]
+
+    def set_image_shift(self, value): self.image_shift = list(value)
+    def get_image_shift(self): return list(self.image_shift)
+    def aim_image_shift(self, position):
+        self.image_shift = [position[0] - 1e-6, position[1]]  # the shift that centres the image there, not the position
+        return list(self.image_shift)
+
+
+@pytest.fixture
+def shifts(monkeypatch):
+    db = SimpleNamespace(get_device_exported=lambda pattern: SimpleNamespace(value_string=["lab/oldscope/1"]))
+    monkeypatch.setattr("asyncroscopy.mcp.mcp_server.Database", lambda host, port: db)
+    monkeypatch.setattr("asyncroscopy.mcp.mcp_server.DeviceProxy", ShiftScope)
+    monkeypatch.setattr(readback, "SETTLE_S", 0.0)
+    server = MCPServer("t", "localhost", 1, needs_approval={}, blocked_classes=[], data_device_address="x/data/1", verbose=False)
+    server.setup(print_summary=False)
+    return server
+
+
+def test_an_image_shift_is_read_back_and_an_aim_is_said_to_be_not_verified(shifts) -> None:
+    tools, roles = shifts.tools["OldScope"], {t.command: t.action_role for t in shifts.descriptors.values()}
+    assert roles["set_image_shift"] == roles["aim_image_shift"] == "optics.shift" and roles["get_image_shift"] == "optics.read"
+    report = body(tools["set_image_shift"]([2e-9, -1e-9]))["read_back"]
+    assert report["command"] == "get_image_shift" and report["verified"] is True and report["value"] == [2e-9, -1e-9]
+    aimed = body(tools["aim_image_shift"]([3e-6, 0.0]))["read_back"]  # its argument is no image shift: never compared
+    assert aimed["verified"] is False and "does not set image shift to the value it is given" in aimed["note"]

@@ -17,7 +17,9 @@ _CATEGORIES = {
     "stage.move": "move",
     "probe.approach": "probe", "probe.retract": "probe", "probe.feedback": "probe",
     "beam.blank": "beam", "beam.unblank": "beam", "beam.place": "beam",
-    "optics.focus": "settings", "optics.fov": "settings", "optics.shift": "settings", "optics.aberration": "settings",
+    "optics.focus": "settings", "optics.fov": "settings", "optics.shift": "move",
+    # Its own category, which no request wording allows: a corrector change is flagged unless a goal lists it.
+    "optics.aberration": "aberration",
     "detector.setup": "settings", "setting.set": "settings",
     "job.run": "job", "job.reserve": "job", "job.revise": "job", "job.hold": "job", "job.start": "job", "job.step": "job",
     "job.status": "job", "job.abort": "job", "job.results": "job", "job.release": "job",

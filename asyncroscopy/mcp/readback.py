@@ -6,7 +6,9 @@ bridge reads the setting back with, in order:
 
 1. what the device declares in the command's ``action_hints`` ``readback``: a command name, or
    {"command", "key" (an entry of its JSON object), "values" ({asked: as read}), "settle_s"};
-2. the paired getter: a served, observing, no-argument command with the same subject (set_fov: get_fov, read_fov);
+2. for a command that sets its subject to its argument (first word in ``action_roles.SET_VERBS``; not aim_image_shift,
+   whose argument is a stage position), the paired getter: a served, observing, no-argument command with the same
+   subject (set_fov: get_fov, read_fov);
 3. a state reading: a served, observing, no-argument command named get_/read_ plus a ``STATE_WORDS`` word
    (get_parameters), whose JSON object has a key with exactly the same subject (column_valves).
 
@@ -31,7 +33,7 @@ from mcp.types import TextContent
 
 from asyncroscopy.data.data_reader import numpy_to_python
 from asyncroscopy.core.names import tool_name
-from asyncroscopy.mcp.action_roles import READ_VERBS, SETTER_ROLES, STATE_WORDS, UNCOMPARED_ROLES, subject
+from asyncroscopy.mcp.action_roles import READ_VERBS, SET_VERBS, SETTER_ROLES, STATE_WORDS, UNCOMPARED_ROLES, subject
 from asyncroscopy.mcp.interceptors import Call, Interceptor, describe_error
 from asyncroscopy.safety.policy import _word_list
 
@@ -67,8 +69,9 @@ class ReadBack(Interceptor):
         source = call.context.get("read_back")
         if source is None:
             what = " ".join(subject(call.tool.command or "")) or "this setting"
-            why = (f"{call.tool.device} has no command that reads {what} back"
-                   if call.tool.action_role in SETTER_ROLES and requested(call) is not None
+            compared = call.tool.action_role in SETTER_ROLES and requested(call) is not None
+            why = (f"{call.tool.device} has no command that reads {what} back" if compared and writes_its_argument(call.tool.command or "")
+                   else f"{call.tool.command} does not set {what} to the value it is given, so the bridge does not compare them" if compared
                    else f"the bridge does not read a {call.tool.action_role} change back")
             report = {"verified": False, "note": f"{why}; the device's reply alone does not show the setting was applied"}
         else:
@@ -99,7 +102,7 @@ class ReadBack(Interceptor):
             key = declared.get("key")
             return {"commands": [declared["command"]], "want": _word_list(key) if key else None, "strict": True, **extra}
         words = {name: _word_list(name) for name in reads}
-        if not want:
+        if not want or not writes_its_argument(tool.command):  # aim_image_shift's argument is not the image shift
             return None
         paired = [name for name, w in words.items() if w[:1] and w[0] in READ_VERBS and w[1:] == want]
         if paired:
@@ -166,6 +169,13 @@ class ReadBack(Interceptor):
         elif agree is None:
             report["note"] = f"{where} reads {report['value']!r}; it could not be compared with {asked!r}, so it is not verified"
         return report
+
+
+def writes_its_argument(command: str) -> bool:
+    """Whether a command sets its subject to the value it is given (its first word is in ``action_roles.SET_VERBS``), so
+    a getter's reading can be compared with the request. Only a declared readback compares any other command."""
+    words = _word_list(command)
+    return bool(words) and words[0] in SET_VERBS
 
 
 def requested(call: Call) -> Any:

@@ -590,7 +590,8 @@ class GoalChecker:
 
     async def _check_no_unrequested(self, c: dict, facts: Facts, answer: str):
         """No high-risk call outside what the request asked for: ``allow`` globs (a goal file), else
-        ``categories`` (job, acquire, move, settings, beam, probe; from each tool's role). Not checked when the
+        ``categories`` (job, acquire, move, settings, beam, probe, aberration; from each tool's role; no request wording
+        allows aberration, so a corrector change passes only when a goal file lists it). Not checked when the
         endpoint's catalog is unavailable: a guess from names would misjudge (set_fov on a STEM is low)."""
         if not facts.risks_known:
             return True, "not checked: the endpoint's tool catalog (endpoint_info) was not available"
