@@ -106,6 +106,16 @@ STOP_ROLES = frozenset({"beam.blank", "probe.retract", "safe_stop"})
 # Roles whose commands only observe. A command declared with one of these changes nothing.
 READ_ROLES = frozenset({"stage.read", "setting.read", "data.read", "job.status", "job.results"})
 
+# Tango error reasons that say this command cannot serve the request (no such detector here, not on this backend),
+# so another tool with the same role can. The MCP server names those tools in the error (components/capabilities.py).
+# Only these qualify: a guard (a lock, a writes-off switch, a busy state, a range check) must not point to a way around it.
+WRONG_TOOL_REASONS = frozenset({"UnknownDetector", "UnsupportedCommand", "DeviceNotConfigured"})
+# A device without these reasons (an older server) fails with PyTango's PYTHON_ERROR_REASON and the Python error first in
+# its text. These errors say a name or part was not found ("'NoneType' object has no attribute 'exposure_time'" for a
+# detector that is not configured). ValueError, the usual argument or range check, and PermissionError do not qualify.
+PYTHON_ERROR_REASON = "PyDs_PythonError"
+WRONG_TOOL_PYTHON_ERRORS = frozenset({"AttributeError", "KeyError", "LookupError", "NotImplementedError"})
+
 # Commands every Tango device has. Nobody declares them, so the MCP server knows them by name.
 # State and Status read. Init restarts the device, which loses its state.
 TANGO_READS = frozenset({"State", "Status"})

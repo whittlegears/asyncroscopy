@@ -36,7 +36,7 @@ from asyncroscopy.core.names import CALLER_HEADER, ENVELOPE_VERBS, RUN_HEADER, T
 from asyncroscopy.core.net import bind_host, is_remote_host
 from asyncroscopy.data.data_reader import numpy_to_python
 from asyncroscopy.mcp import endpoint_auth, host_guard, local_docs
-from asyncroscopy.mcp.components import data_tools, discovery, estop, jobs, memory_tools, permissions, reference_tools, skills_tools, trace_tools, turns
+from asyncroscopy.mcp.components import capabilities, data_tools, discovery, estop, jobs, memory_tools, permissions, reference_tools, skills_tools, trace_tools, turns
 from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk
 from asyncroscopy.mcp.limits import Limits
 from asyncroscopy.mcp.interceptors import Call, Interceptor, run_call
@@ -212,7 +212,9 @@ class MCPServer:
         self.traces = trace_tools.register(self, cfg)
         self.turns = turns.register(self, cfg)
         self.permissions = permissions.register(self, cfg)
-        self.components = [self.data, self.skills, self.memory, self.reference, self.discovery, self.estop, self.jobs, self.traces, self.turns, self.permissions]
+        self.capabilities = capabilities.register(self, cfg)
+        self.components = [self.data, self.skills, self.memory, self.reference, self.discovery, self.estop, self.jobs, self.traces, self.turns, self.permissions,
+                           self.capabilities]
         self._simulated: bool | None = None
         self.auth = endpoint_auth.attach(self, auth)  # None without mcp.auth
         self.permissions.attach()
@@ -702,6 +704,7 @@ class MCPServer:
         self._warn_about_risks()
         self._report_fallbacks()
         self.permissions.publish()
+        self.capabilities.publish()
         # Printed unconditionally, so the count shows even in quiet mode; the startup GUI reads it (run_mcp.STATUS_PATTERNS).
         # The operator endpoint words it differently: it usually starts beside an agent endpoint in the same
         # terminal, and the startup window's tool count is what the agent endpoint offers.

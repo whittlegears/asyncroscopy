@@ -154,6 +154,29 @@ def _attributes(device, prefix: str, warnings: list[str]) -> list[dict]:
 _DECLARED = ("risk", "operator_only", "stop", "routine", "role")
 
 
+def action_of(server: MCPServer, name: str) -> dict[str, Any] | None:
+    """One tool's entry in ``actions``, from what discovery found (nothing is read from a device); None if it is not registered."""
+    tool, registered = server.descriptors.get(name), server.registered.get(name)
+    if tool is None or registered is None:
+        return None
+    prefix, command = tool.device, tool.command
+    hint = {k: v for k, v in server.devices[prefix].hints.get(command, {}).items() if k not in _DECLARED} if prefix in server.devices else {}
+    purpose = _purpose(registered.description, prefix, command)
+    action = {
+        "tool": name, "device": prefix, "command": command, "role": tool.action_role, "role_source": tool.role_source,
+        "purpose": purpose, "risk": tool.risk, "effect": "act" if tool.acts else "observe",
+        "args": _arguments(registered, hint.get("args")),
+    }
+    returns = _returns(registered, hint.get("returns"), purpose)
+    if returns:
+        action["returns"] = returns
+    if hint.get("primary") is True:
+        action["primary"] = True
+    if hint.get("unsupported") is True:  # offered only on the operator endpoint; the device always refuses it
+        action["unsupported"] = True
+    return action
+
+
 def build(server: MCPServer) -> dict[str, Any]:
     """The action space of an MCPServer after setup(), from its tool descriptors."""
     warnings: list[str] = list(server.discovery_warnings)
@@ -169,46 +192,20 @@ def build(server: MCPServer) -> dict[str, Any]:
         except Exception:
             address = None
         instruments.append({"device": prefix, "class": device.dev_class, "address": address, "kind": kind})
-        hints = device.hints
         for command in sorted(server.tools[prefix]):
-            tool = server.descriptors.get(tool_name(prefix, command))
-            registered = server.registered.get(tool.name) if tool is not None else None
-            if registered is None:
+            action = action_of(server, tool_name(prefix, command))
+            if action is None:
                 continue
-            hint = {k: v for k, v in hints.get(command, {}).items() if k not in _DECLARED}
-            purpose = _purpose(registered.description, prefix, command)
-            action = {
-                "tool": tool.name, "device": prefix, "command": command, "role": tool.action_role, "role_source": tool.role_source,
-                "purpose": purpose, "risk": tool.risk, "effect": "act" if tool.acts else "observe",
-                "args": _arguments(registered, hint.get("args")),
-            }
-            returns = _returns(registered, hint.get("returns"), purpose)
-            if returns:
-                action["returns"] = returns
-            if hint.get("primary") is True:
-                action["primary"] = True
-            if hint.get("unsupported") is True:  # offered only on the operator endpoint; the device always refuses it
-                action["unsupported"] = True
             actions.append(action)
-            if not tool.acts and not tool.action_role.startswith("job."):
-                read = {"name": command[4:] if command.lower().startswith("get_") else command, "device": prefix, "source": "tool", "tool": tool.name, "role": tool.action_role}
-                read.update({k: v for k, v in (returns or {}).items() if k in ("type", "items", "units", "axis", "elements", "kind")})
+            if action["effect"] == "observe" and not action["role"].startswith("job."):
+                read = {"name": command[4:] if command.lower().startswith("get_") else command, "device": prefix, "source": "tool", "tool": action["tool"], "role": action["role"]}
+                read.update({k: v for k, v in action.get("returns", {}).items() if k in ("type", "items", "units", "axis", "elements", "kind")})
                 state.append(read)
         if device.proxy is not None:
             state += _attributes(device.proxy, prefix, warnings)
         if device.envelope:
             jobs.append(_job(server, prefix, device))
-    for name in sorted(server.native_names):
-        tool, registered = server.descriptors.get(name), server.registered.get(name)
-        if tool is None or registered is None:
-            continue
-        purpose = _purpose(registered.description, None)
-        returns = _returns(registered, None, purpose)
-        actions.append({
-            "tool": name, "device": None, "command": None, "role": tool.action_role, "role_source": tool.role_source,
-            "purpose": purpose, "risk": tool.risk, "effect": "act" if tool.acts else "observe",
-            "args": _arguments(registered, None), **({"returns": returns} if returns else {}),
-        })
+    actions += [a for a in (action_of(server, name) for name in sorted(server.native_names)) if a is not None]
     return {
         "schema_version": SCHEMA_VERSION,
         "endpoint": {"name": server.mcp.name, "role": server.endpoint_role},
