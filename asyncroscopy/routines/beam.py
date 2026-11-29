@@ -82,12 +82,18 @@ def beam_path_blocked(parameters: dict, blocked_when: dict | None = None) -> str
 
     ``blocked_when``: rules as ``beam_path_rules`` takes them (a reading in ``values`` blocks, and so does one not in
     ``open_when``), compared without case (a JSON true or false as "true" or "false"); ``BEAM_PATH_BLOCKS`` when
-    None. A reading without any of the keys is not judged.
+    None. A reading without any of the keys is not judged. A key present but empty (JSON null) blocks under an
+    ``open_when`` rule: an unknown state is not an open one.
     """
     for key, rule in beam_path_rules(BEAM_PATH_BLOCKS if blocked_when is None else blocked_when).items():
-        found = parameters.get(key)
-        if found is None:
+        if key not in parameters:
             continue
+        found = parameters[key]
+        if found is None:
+            if "open_when" not in rule:
+                continue
+            text = f"{key.replace('_', ' ')}: the state reading has it empty (null), so it is not known to be open"
+            return f"{text}; {rule['remedy']}" if rule["remedy"] else text
         word = _word(found)
         if word in {_word(v) for v in rule.get("values", [])} or ("open_when" in rule and word not in {_word(v) for v in rule["open_when"]}):
             text = f"{key.replace('_', ' ')} {str(found).strip()}: {rule['reason'] or 'the state reading says the beam path is blocked'}"

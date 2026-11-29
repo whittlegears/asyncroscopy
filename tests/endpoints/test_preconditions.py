@@ -347,6 +347,35 @@ def test_config_args_only_narrow_what_a_device_or_attribute_declares():
     assert readback_only["set_screen"] == {"readback": {"values": {"out": "Retracted"}}}
 
 
+def test_config_enum_words_compare_without_case_and_none_in_common_keeps_the_declared_enum():
+    words = {"set_mode": {"args": [{"name": "mode", "enum": ["Open", "Closed"]}]}}
+    assert with_config_args(words, "X", "X", ["set_mode"], {"X.*": {"args": [{"name": "mode", "enum": ["open"]}]}})["set_mode"]["args"][0]["enum"] == ["Open"]
+    warnings: list[str] = []
+    kept = with_config_args(words, "X", "X", ["set_mode"], {"X.set_*": {"args": [{"name": "mode", "enum": ["ajar"]}]}}, warnings)
+    assert kept["set_mode"]["args"][0]["enum"] == ["Open", "Closed"]  # an empty enum would read as any word
+    assert len(warnings) == 1 and "X.set_*" in warnings[0] and "shares no word" in warnings[0]
+
+
+def test_every_matching_config_pattern_counts_and_the_more_specific_wins_a_field():
+    warnings: list[str] = []
+    hints = with_config_args({}, "X", "X", ["set_screen"], {
+        "X.*": {"readback": {"values": {"out": "Retracted"}}, "args": [{"name": "position", "enum": ["in", "out", "half"]}]},
+        "X.set_screen": {"args": [{"name": "position", "enum": ["in", "out"]}]},  # no readback: the broad one's is kept
+    }, warnings)
+    assert hints["set_screen"]["args"] == [{"name": "position", "enum": ["in", "out"]}]
+    assert hints["set_screen"]["readback"] == {"values": {"out": "Retracted"}} and warnings == []
+    declared = {"set_fov": {"args": [{"name": "fov", "min": 1e-9}]}}
+    with_config_args(declared, "X", "X", ["set_fov"], {"X.set_fov": {"args": [{"name": "field", "max": 1e-6}]}}, warnings)
+    assert len(warnings) == 1 and "'field' matches no declared arg (fov)" in warnings[0]
+
+
+def test_an_empty_reading_blocks_an_open_when_rule_and_a_missing_one_is_not_judged():
+    rules = {"column_valves": {"open_when": ["opened"], "reason": "column valves that are not opened"}}
+    assert "empty (null)" in beam_path_blocked({"column_valves": None}, rules)
+    assert beam_path_blocked({}, rules) is None
+    assert beam_path_blocked({"column_valves": None}, {"column_valves": {"values": ["closed"]}}) is None
+
+
 def test_the_checks_are_read_from_one_shared_file_not_from_an_endpoint_config(tmp_path):
     spec = importlib.util.spec_from_file_location("launcher_run_mcp_preconditions2", ROOT / "startup_scripts" / "run_mcp.py")
     run_mcp = importlib.util.module_from_spec(spec)

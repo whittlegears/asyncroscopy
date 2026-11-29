@@ -380,7 +380,7 @@ class MCPServer:
             names = [c.cmd_name for c in commands]
             hints, problem = read_hints(dev)
             if hints is not None:
-                hints = with_config_args(hints, dev_class, prefix, names, self.config.argument_hints)
+                hints = with_config_args(hints, dev_class, prefix, names, self.config.argument_hints, self.discovery_warnings)
             if problem:
                 held = "" if self.endpoint_role == "operator" else "; this endpoint offers only its State and Status until it is fixed and the server restarted"
                 self.discovery_warnings.append(f"{prefix}: {problem}{held}")
@@ -410,7 +410,8 @@ class MCPServer:
                 self.discovery_warnings.append(f"{prefix}: {found.problem}")
             for command_name, func, cmd, hint in found.tools:
                 device.attribute_hints[command_name] = hint  # the Tango range; the config may only narrow it
-                device.hints[command_name] = with_config_args({command_name: hint}, dev_class, prefix, [command_name], self.config.argument_hints)[command_name]
+                device.hints[command_name] = with_config_args({command_name: hint}, dev_class, prefix, [command_name], self.config.argument_hints,
+                                                               self.discovery_warnings)[command_name]
                 if self._offers_command(prefix, dev_class, command_name, device.hints):
                     tools.setdefault(prefix, {})[command_name] = (func, cmd)
                     device.in_types[command_name] = cmd.in_type

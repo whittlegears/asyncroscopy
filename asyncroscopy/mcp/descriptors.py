@@ -146,43 +146,63 @@ def serves_hints(proxy: Any) -> bool:
         return False
 
 
-def with_config_args(hints: dict[str, dict], dev_class: str, prefix: str, commands, argument_hints: dict[str, dict]) -> dict[str, dict]:
+def _specificity(pattern: str) -> tuple[int, int]:
+    """How specific a glob is: more literal characters first, then fewer wildcards."""
+    return (sum(c not in "*?[]" for c in pattern), -sum(c in "*?" for c in pattern))
+
+
+def _warn(warnings: list[str] | None, text: str) -> None:
+    if warnings is not None and text not in warnings:  # limits re-read hints; say each thing once
+        warnings.append(text)
+
+
+def with_config_args(hints: dict[str, dict], dev_class: str, prefix: str, commands, argument_hints: dict[str, dict],
+                     warnings: list[str] | None = None) -> dict[str, dict]:
     """``hints`` with what the MCP config gives (``mcp.argument_hints``: {"Class.command" or tool-name glob:
     {"args": [...], "readback": {...}}}) for each of ``commands``, such as a command of an older device server that
-    has no action_hints. The first matching pattern wins.
+    has no action_hints. Every matching pattern counts: for each field (``args``, ``readback``) the most specific
+    pattern that gives it wins (``_specificity``), so a broad pattern's readback is kept beside a narrow one's args.
 
     ``args``: a command that declares none takes the config's. One that declares its own (a device, or the Tango range
     of an attribute tool) keeps them; the config can only narrow them (``narrowed_args``), never widen them.
     ``readback``: taken when the command declares none (the values a state reads back as, ``readback.ReadBack``).
-    The bridge checks the args of every command marked ``args_source: config``."""
+    The bridge checks the args of every command marked ``args_source: config``. ``warnings`` gets what in the config
+    could not be used (an arg name the command does not declare, enum words it does not accept)."""
     if not argument_hints:
         return hints
     out = dict(hints)
     for command in commands:
-        for pattern, hint in argument_hints.items():
-            if not (isinstance(hint, dict) and matched_overrides(tool_name(prefix, command), f"{dev_class}.{command}", {pattern: "x"})):
-                continue
-            current = dict(out.get(command) or {})
-            if hint.get("args") and not current.get("args"):
-                current.update(args=list(hint["args"]), args_source="config")
-            elif hint.get("args"):
-                args, narrower = narrowed_args(current["args"], hint["args"])
-                if narrower:
-                    current.update(args=args, args_source="config")
-            if isinstance(hint.get("readback"), dict) and not current.get("readback"):
-                current["readback"] = dict(hint["readback"])
-            if current != (out.get(command) or {}):
-                out[command] = current
-            break
+        matching = sorted((p for p, h in argument_hints.items()
+                           if isinstance(h, dict) and matched_overrides(tool_name(prefix, command), f"{dev_class}.{command}", {p: "x"})),
+                          key=_specificity, reverse=True)
+        with_args = next((p for p in matching if argument_hints[p].get("args")), None)
+        with_readback = next((p for p in matching if isinstance(argument_hints[p].get("readback"), dict)), None)
+        current = dict(out.get(command) or {})
+        if with_args is not None and not current.get("args"):
+            current.update(args=list(argument_hints[with_args]["args"]), args_source="config")
+        elif with_args is not None:
+            args, narrower = narrowed_args(current["args"], argument_hints[with_args]["args"], warnings,
+                                           f"mcp.argument_hints[{with_args!r}] for {prefix}.{command}")
+            if narrower:
+                current.update(args=args, args_source="config")
+        if with_readback is not None and not current.get("readback"):
+            current["readback"] = dict(argument_hints[with_readback]["readback"])
+        if current != (out.get(command) or {}):
+            out[command] = current
     return out
 
 
-def narrowed_args(declared: list, config: list) -> tuple[list, bool]:
+def narrowed_args(declared: list, config: list, warnings: list[str] | None = None, where: str = "the config") -> tuple[list, bool]:
     """``declared`` args with each config arg of the same name laid over it so that it only narrows: the larger
     ``min``, the smaller ``max`` (a number, or element by element for lists of the same length), the shared ``enum``
-    words. A config arg with no declared arg of its name, and a key the device leaves out, are not added. Returns
-    (args, whether anything was narrowed)."""
+    words, compared without case (the declared spelling kept). A config arg with no declared arg of its name, and a
+    key the device leaves out, are not added; an unknown name, or enum words with none in common (which would leave
+    an empty enum, read as any word), keep what is declared and add a line to ``warnings`` naming ``where``.
+    Returns (args, whether anything was narrowed)."""
     by_name = {a.get("name"): a for a in config if isinstance(a, dict) and a.get("name")}
+    known = {a.get("name") for a in declared if isinstance(a, dict)}
+    for name in sorted(set(by_name) - known, key=str):
+        _warn(warnings, f"{where}: arg {name!r} matches no declared arg ({', '.join(sorted(map(str, known - {None}))) or 'none'}); it is not used")
     out, changed = [], False
     for arg in declared:
         given = by_name.get(arg.get("name")) if isinstance(arg, dict) else None
@@ -194,8 +214,16 @@ def narrowed_args(declared: list, config: list) -> tuple[list, bool]:
             new[key] = _narrower(arg.get(key), given.get(key), pick)
             if new[key] is None:
                 del new[key]
-        if isinstance(given.get("enum"), list):
-            new["enum"] = [w for w in arg["enum"] if w in given["enum"]] if isinstance(arg.get("enum"), list) else list(given["enum"])
+        if isinstance(given.get("enum"), list) and isinstance(arg.get("enum"), list):
+            allowed = {str(w).casefold() for w in given["enum"]}
+            shared = [w for w in arg["enum"] if str(w).casefold() in allowed]
+            if shared:
+                new["enum"] = shared
+            else:
+                _warn(warnings, f"{where}: enum {given['enum']!r} for {arg.get('name')!r} shares no word with the declared "
+                                f"{arg['enum']!r}; the declared enum is kept")
+        elif isinstance(given.get("enum"), list):
+            new["enum"] = list(given["enum"])
         changed = changed or new != arg
         out.append(new)
     return out, changed

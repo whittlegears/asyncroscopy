@@ -48,7 +48,7 @@ class Limits(Middleware):
             if hints is not None:  # the attribute tools' hints (their Tango ranges) are not in action_hints
                 served = {**device.attribute_hints, **hints}
                 self.hints[prefix] = with_config_args(served, device.dev_class, prefix, served.keys() | self.server.tools.get(prefix, {}).keys(),
-                                                      self.server.config.argument_hints)
+                                                      self.server.config.argument_hints, self.server.discovery_warnings)
 
     async def on_list_tools(self, context: MiddlewareContext, call_next: CallNext) -> Any:
         tools = await call_next(context)
