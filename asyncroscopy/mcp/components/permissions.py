@@ -33,9 +33,9 @@ STRICTNESS = {"allow": 0, "approve": 1, "never": 2}
 cleared: ContextVar[frozenset[str]] = ContextVar("permission_cleared", default=frozenset())  # the tools the gate decided for the call being served
 
 
-def listed_in(rules: dict[str, list[str]], dev_class: str, command: str, acts: bool = True, risk: str = "high") -> bool:
+def listed_in(rules: dict[str, list[str]], dev_class: str, command: str, acts: bool = True, risk: str = "high", kinds=()) -> bool:
     """Whether a {class or "*": [command, "Class.command" or selector]} mapping (``mcp.needs_approval``) names this command."""
-    return names_command(rules, dev_class, command, acts=acts, risk=risk)
+    return names_command(rules, dev_class, command, acts=acts, risk=risk, kinds=kinds)
 
 
 def refusal(text: str, structured: dict[str, Any]) -> ToolResult:
@@ -125,7 +125,8 @@ class Permissions:
         description = ((registered.description if registered is not None else "") or "").strip()
         device_command = not t.native and t.dev_class is not None and t.command is not None
         return {"acts": t.acts, "risk": t.risk, "description": description.splitlines()[0][:300] if description else "",
-                "needs_approval": device_command and listed_in(self.needs_approval, t.dev_class, t.command, t.acts, t.held_risk),
+                "needs_approval": device_command and listed_in(self.needs_approval, t.dev_class, t.command, t.acts, t.held_risk,
+                                                                self.server.devices[t.device].kinds() if t.device in self.server.devices else ()),
                 "never": device_command and hard_blocked(t.dev_class, t.command),
                 "fixed": name in always_run or t.stop or t.action_role in STOP_ROLES}
 

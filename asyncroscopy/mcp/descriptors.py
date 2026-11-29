@@ -107,6 +107,7 @@ class DeviceInfo:
     stem: bool = False  # scans images and blanks a beam
     probe: bool = False  # brings a probe to the sample
     envelope: bool = False  # runs jobs
+    corrector: bool = False  # corrects aberrations (policy.is_corrector_device)
     job_kind: str | None = None
     plan_example: str | None = None
     in_types: dict[str, Any] = field(default_factory=dict)  # Tango input type of each command
@@ -117,7 +118,7 @@ class DeviceInfo:
     serves_hints: bool = False
 
     def kinds(self) -> set[str]:
-        return {k for k in ("stem", "probe", "envelope") if getattr(self, k)}
+        return {k for k in ("stem", "probe", "envelope", "corrector") if getattr(self, k)}
 
 
 def read_hints(proxy: Any) -> tuple[dict[str, dict] | None, str | None]:

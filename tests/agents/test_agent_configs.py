@@ -83,7 +83,7 @@ def test_agent_configuration_holds_at_least_what_the_twin_holds(path):
     missing_classes = set(reference.get("blocked_classes") or []) - set(mcp.get("blocked_classes") or [])
     assert not missing_classes, f"{path.name} offers agents the classes {sorted(missing_classes)}"
     held, wanted = check_command_entries(mcp.get("needs_approval") or {}), check_command_entries(reference.get("needs_approval") or {})
-    for device_class in wanted:
+    for device_class in (c for c in wanted if not c.startswith("@")):  # device-kind keys: tests/endpoints/test_old_servers.py
         missing = _held(wanted, device_class)[0] - _held(held, device_class)[0]
         assert not missing, f"{path.name} runs {device_class} commands {sorted(missing)} without a person's approval"
 
@@ -91,7 +91,7 @@ def test_agent_configuration_holds_at_least_what_the_twin_holds(path):
 @pytest.mark.parametrize("path", _agent_configs(), ids=lambda p: p.name)
 def test_agent_configuration_holds_every_high_risk_command_of_each_class_it_names(path):
     rules = check_command_entries(_mcp(path).get("needs_approval") or {})
-    for device_class in (c for c in rules if c != "*"):
+    for device_class in (c for c in rules if c != "*" and not c.startswith("@")):
         held, high = _held(rules, device_class)
         assert high <= held, f"{path.name} holds some {device_class} commands but runs {sorted(high - held)} at once"
 

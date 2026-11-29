@@ -37,6 +37,8 @@ mcp:
     # CEOS device also refuses every write until its allow_writes property is set, and the Tuner until allow_corrector_writes.
     CEOSCorrector: ["@high"]
     DigitalTwinCorrector: ["@high"]
+    # Every other aberration corrector, whatever its class is called (the microscope's older server calls it CORRECTOR).
+    "@corrector": ["@high"]
   permissions_file: outputs/permissions/permissions.json
   approval_ttl_s: 600
   include_only_functions: []

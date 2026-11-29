@@ -29,6 +29,8 @@ mcp:
     DATA: ["@high"]
     CEOSCorrector: ["@high"]
     DigitalTwinCorrector: ["@high"]
+    # Every other aberration corrector, whatever its class is called.
+    "@corrector": ["@high"]
   permissions_file: outputs/permissions/permissions.json
   approval_ttl_s: 600
   include_only_functions: []

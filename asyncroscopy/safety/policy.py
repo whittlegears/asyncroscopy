@@ -64,6 +64,8 @@ STOP_OBJECTS = frozenset({
 RETREAT_OBJECTS = frozenset({"tip", "probe", "head", "z", "indenter", "objective", "needle", "now"})
 # Words that make a device a probe instrument, where a bare retract or withdraw lifts the probe off the sample.
 PROBE_WORDS = frozenset({"approach", "engage", "indent"})
+# Words that make a device an aberration corrector (is_corrector_device).
+ABERRATION_WORDS = frozenset({"aberration", "aberrations"})
 # What "disengage" may take. It must name one, because disengage_motor or a bare Disengage can free an axis.
 DISENGAGE_OBJECTS = frozenset({"tip", "probe", "head"})
 # What "off" may switch off, which is a source of energy. "stage_off", "z_off" and "shutter_off" are not stops.
@@ -228,6 +230,12 @@ def is_probe_device(command_names: Iterable[str]) -> bool:
     return any(set(_word_list(str(c))) & PROBE_WORDS for c in command_names)
 
 
+def is_corrector_device(command_names: Iterable[str]) -> bool:
+    """True for an aberration corrector: a command corrects or sets aberrations (correct_aberration,
+    set_aberrations_coeff_sim), whatever the device class is called."""
+    return any(set(w[1:]) & ABERRATION_WORDS and w[0] in ("correct", "set") for w in (_word_list(str(c)) for c in command_names) if w)
+
+
 def is_envelope_device(command_names: Iterable[str]) -> bool:
     """True when a device exposes the whole job envelope (reserve ... release)."""
     return ENVELOPE_VERBS <= {c.lower() for c in command_names}
@@ -245,18 +253,24 @@ def hard_blocked(dev_class: str, command: str) -> bool:
 
 
 COMMAND_SELECTORS = {"@acts": "every command that changes something", "@high": "every high-risk command"}
+# Keys that select devices by what discovery found they are, not by class name: {"@corrector": ["@high"]} holds the
+# high-risk commands of every aberration corrector, whatever its class is called (DeviceInfo.kinds).
+DEVICE_KIND_KEYS = {"@stem": "scans images and blanks a beam", "@probe": "brings a probe to the sample",
+                    "@envelope": "runs jobs", "@corrector": "corrects aberrations"}
 
 
 def check_command_entries(raw: object, where: str = "needs_approval") -> dict[str, list[str]]:
-    """``raw`` checked as {Tango class or "*": [entry, ...]}, an entry being a command name, a "Class.command" glob or
-    a selector (COMMAND_SELECTORS) that takes what each command is from its declaration. Anything else raises
-    ValueError, so a typo never quietly runs what it meant to hold."""
+    """``raw`` checked as {Tango class, "*" or a device kind (DEVICE_KIND_KEYS): [entry, ...]}, an entry being a command
+    name, a "Class.command" glob or a selector (COMMAND_SELECTORS) that takes what each command is from its declaration.
+    Anything else raises ValueError, so a typo never quietly runs what it meant to hold."""
     if not isinstance(raw, dict):
         raise ValueError(f"{where} must map Tango classes (or \"*\") to lists of commands, not {raw!r}")
     checked = {}
     for dev_class, entries in raw.items():
         if not isinstance(entries, list) or not all(isinstance(e, str) and e.strip() for e in entries):
             raise ValueError(f"{where}.{dev_class} must be a list of command names, globs or selectors")
+        if str(dev_class).startswith("@") and dev_class not in DEVICE_KIND_KEYS:
+            raise ValueError(f"{where}: unknown device kind {dev_class!r}; known: {', '.join(DEVICE_KIND_KEYS)}")
         unknown = [e for e in entries if e.strip().startswith("@") and e.strip() not in COMMAND_SELECTORS]
         if unknown:
             raise ValueError(f"{where}.{dev_class}: unknown selector(s) {unknown}; known: {', '.join(COMMAND_SELECTORS)}")
@@ -264,11 +278,13 @@ def check_command_entries(raw: object, where: str = "needs_approval") -> dict[st
     return checked
 
 
-def names_command(rules: dict[str, list[str]], dev_class: str, command: str, acts: bool = True, risk: str = "high") -> bool:
-    """Whether {class or "*": [entries]} names this command: by name, by "Class.command" glob, or by a selector
-    matching what the command is (``acts``, ``risk``, as the server decided them from the declarations)."""
+def names_command(rules: dict[str, list[str]], dev_class: str, command: str, acts: bool = True, risk: str = "high",
+                  kinds: Iterable[str] = ()) -> bool:
+    """Whether {class, "*" or "@kind": [entries]} names this command: by name, by "Class.command" glob, or by a
+    selector matching what the command is (``acts``, ``risk``, as the server decided them from the declarations).
+    ``kinds``: the device's kinds (DeviceInfo.kinds), which select the "@kind" keys."""
     qualified = f"{dev_class}.{command}"
-    for entry in [*rules.get("*", []), *rules.get(dev_class, [])]:
+    for entry in [*rules.get("*", []), *rules.get(dev_class, []), *(e for k in kinds for e in rules.get(f"@{k}", []))]:
         if entry == "@acts" and acts or entry == "@high" and risk == "high":
             return True
         if not entry.startswith("@") and (fnmatchcase(command, entry) or fnmatchcase(qualified, entry)):

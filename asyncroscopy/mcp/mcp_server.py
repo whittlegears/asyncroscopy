@@ -42,7 +42,7 @@ from asyncroscopy.mcp.limits import Limits
 from asyncroscopy.mcp.readback import ReadBack
 from asyncroscopy.mcp.interceptors import Call, Interceptor, run_call
 from asyncroscopy.safety.permissions import default_approval_ttl_s
-from asyncroscopy.safety.policy import (check_command_entries, check_overrides, hard_blocked, is_envelope_device, is_probe_device, is_read_only,
+from asyncroscopy.safety.policy import (check_command_entries, check_overrides, hard_blocked, is_corrector_device, is_envelope_device, is_probe_device, is_read_only,
                                          is_stem_device, names_command, operator_only)
 from asyncroscopy.trace.clock import InstrumentClock
 from asyncroscopy.trace.writer import ToolCallLog, TraceWriter
@@ -369,7 +369,7 @@ class MCPServer:
                 held = "" if self.endpoint_role == "operator" else "; this endpoint offers only its State and Status until it is fixed and the server restarted"
                 self.discovery_warnings.append(f"{prefix}: {problem}{held}")
             device = self.add_device(prefix, dev, dev_class, stem=is_stem_device(names), probe=is_probe_device(names),
-                                     envelope=is_envelope_device(names), hints=hints or {}, hints_unreadable=hints is None,
+                                     envelope=is_envelope_device(names), corrector=is_corrector_device(names), hints=hints or {}, hints_unreadable=hints is None,
                                      serves_hints=hints is None or serves_hints(dev))
             if device.envelope:
                 device.job_kind = self._attribute(dev, "job_kind")
@@ -688,7 +688,7 @@ class MCPServer:
             return []
         rules = self.config.needs_approval
         found = []
-        for dev_class in sorted(c for c in rules if c != "*"):
+        for dev_class in sorted(c for c in rules if c != "*" and not c.startswith("@")):
             unheld = sorted(t.command for t in devices if t.dev_class == dev_class and t.held_risk == "high" and t.acts and t.command
                             and not names_command(rules, dev_class, t.command, t.acts, t.held_risk) and not hard_blocked(dev_class, t.command))
             if unheld:

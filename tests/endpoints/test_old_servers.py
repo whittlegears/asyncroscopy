@@ -199,3 +199,39 @@ def test_an_agent_gets_the_size_of_a_whole_image_not_the_image(monkeypatch, tmp_
     assert "payload" not in reply and reply["payload_bytes"] == 256 * 256 * 4 and reply["metadata"]["shape"] == [256, 256]
     operator, _ = old(monkeypatch, tmp_path, role="operator")
     assert len(operator.tools["Scope"]["get_image_data_cached"](0)["payload"]) > 256 * 256 * 4
+
+
+class OldCorrector:
+    """Like the old CORRECTOR (initial-testing hardware/corrector.py): no action_hints, a class name no config lists."""
+
+    def get_info(self):
+        return "{}"
+
+    def measure_c1a1(self):
+        return "{}"
+
+    def correct_aberration(self, args):
+        return "{}"
+
+    def set_aberrations_coeff_sim(self, text):
+        pass
+
+
+CORRECTOR = {"get_info": (T.DevVoid, T.DevString), "measure_c1a1": (T.DevVoid, T.DevString),
+             "correct_aberration": (T.DevString, T.DevString), "set_aberrations_coeff_sim": (T.DevString, T.DevVoid)}
+
+
+def test_a_corrector_is_held_by_what_it_does_not_by_its_class_name(monkeypatch, tmp_path):
+    import yaml
+
+    from tests.endpoints.test_preconditions import ROOT
+
+    rules = yaml.safe_load((ROOT / "configs" / "mcp.yaml").read_text(encoding="utf-8"))["mcp"]["needs_approval"]
+    proxies = {"lab/corr/1": Proxy("SomeCorrector", OldCorrector(), CORRECTOR), "lab/scope/1": Proxy("Scope", OldMicroscope(), OLD)}
+    server = serve(monkeypatch, tmp_path, proxies, needs_approval=rules)
+    assert server.devices["SomeCorrector"].corrector and not server.devices["Scope"].corrector
+    held = {name for name in server.registered if not server.descriptors[name].native and server.permissions.entry(name)["needs_approval"]}
+    assert {"SomeCorrector_measure_c1a1", "SomeCorrector_correct_aberration", "SomeCorrector_set_aberrations_coeff_sim"} <= held
+    assert "SomeCorrector_get_info" not in held and not any(n.startswith("Scope_") for n in held)
+    with pytest.raises(ValueError, match="unknown device kind"):
+        serve(monkeypatch, tmp_path, proxies, needs_approval={"@correctors": ["@high"]})
