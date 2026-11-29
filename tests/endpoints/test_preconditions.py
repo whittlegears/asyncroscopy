@@ -18,7 +18,7 @@ import tango
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from asyncroscopy.mcp.components.preconditions import check_beam_path
+from asyncroscopy.mcp.components.preconditions import check_acquisition_time, check_beam_path
 from asyncroscopy.mcp.descriptors import argument_problem, with_config_args
 from asyncroscopy.mcp.mcp_server import MCPServer
 from asyncroscopy.routines.beam import beam_path_blocked
@@ -388,3 +388,13 @@ def test_the_checks_are_read_from_one_shared_file_not_from_an_endpoint_config(tm
     with pytest.raises(ValueError, match="beam_path takes"):
         MCPServer("t", "localhost", 1, needs_approval={}, blocked_classes=[], data_device_address="", verbose=False,
                   database=SimpleNamespace(get_device_exported=lambda p: SimpleNamespace(value_string=[])), beam_path={"state": "x"})
+
+
+def test_the_acquisition_time_config_is_checked_and_a_refusal_needs_its_reason():
+    with pytest.raises(ValueError, match="acquisition_time takes"):
+        check_acquisition_time({"limit": 3})
+    with pytest.raises(ValueError, match="numbers and Class.attribute"):
+        check_acquisition_time({"estimates": {"Scope.go": {"product": ["imsize"]}}})
+    with pytest.raises(ValueError, match="numbers and Class.attribute"):
+        check_acquisition_time({"estimates": {"Scope.go": {"refuse": " "}}})
+    assert check_acquisition_time({"estimates": {"Scope.go": {"refuse": "no frame time"}}})["estimates"] == {"Scope.go": {"refuse": "no frame time"}}

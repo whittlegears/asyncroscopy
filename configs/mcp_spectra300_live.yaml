@@ -1,0 +1,31 @@
+# The agent endpoint of the real Spectra 300, as the live GUI started it (Leviasyncroscopy-rebuild
+# outputs/startup_configs/run_mcp_gui.yaml), in this bridge's keys:
+#
+#   uv run startup_scripts/run_mcp.py --yaml configs/mcp_spectra300_live.yaml
+#
+# It is configs/mcp.yaml (the stack's agent endpoint) with the live file's database, port and endpoints. What changed
+# from the live file:
+# - blocked_functions is gone. Init, Kill, RestartServer and Disconnect never run, whatever is set. What it meant to
+#   hide is held for a person's approval instead (mcp.yaml's needs_approval), so an agent sees the command and a person
+#   decides each call. The live file named the corrector CEOSCorrector; the microscope's older server calls it
+#   CORRECTOR, which its blocked_functions did not hide and "@corrector" now holds.
+# - analysis_url is urls.analysis. command_timeout_s is 120, attribute_tools, descriptions, instrument notes and
+#   preconditions are mcp.yaml's.
+#
+# Held calls are approved on an operator endpoint (approve_call). This file starts none: http_port is 8001, the port
+# the live GUI used for this agent endpoint, which is configs/mcp_operator.yaml's port. To approve, start an operator
+# endpoint on another port, or set mcp.operator_port here to a free port.
+extends: mcp.yaml
+
+tango:
+  # The Spectra 300 PC (ASYNCROSCOPY_MICROSCOPE_HOST in configs/site.env).
+  host: "${ASYNCROSCOPY_MICROSCOPE_HOST}"
+
+mcp:
+  http_port: 8001
+  # The live file named only the analysis server; null removes what mcp.yaml names (its operator is this port).
+  urls:
+    operator: null
+    agent_server: null
+    workflow_operator: null
+    tiled: null

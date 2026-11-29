@@ -94,9 +94,11 @@ async def make_graph(config: dict | None = None) -> CompiledStateGraph:
     stem_rules = STEM_RULES.replace("{map_rule}", map_rule(bool(devices_of_kind(info, "map")), names))
     extra = (SEARCH_RULE if {"find_tools", "call_tool"} <= names else "") + (stem_rules if stem else "")
     prompt = template.replace("{skills}", "").replace("{extra}", extra).replace("{readers}", readers)
-    memory = await asyncio.to_thread(Memory.from_env)
+    memory = await asyncio.to_thread(Memory.from_env, info)  # this stack's notes only, never a twin's for a real instrument
+    if memory.notes_problem:
+        print(f"[agents] the instrument notes {memory.notes_source} the endpoint names were not read: {memory.notes_problem}")
     catalog = await agent_config.catalog()
-    # The first run on an instrument writes INSTRUMENT.md from its tools (never over a person's edits), as the team does.
+    # The first run on a stack writes its notes from its tools (never over a person's edits), as the team does.
     await asyncio.to_thread(memory.seed_instrument, catalog, stem)
     middleware = build_middleware(agent_config.middleware, prompt=prompt, tool_names=names, offered=offered, tools=tools, memory=memory.notes_for,
                                   num_ctx=agent_config.num_ctx, deadline=agent_config.deadline, claim_check=configurable.get("claim_check"),

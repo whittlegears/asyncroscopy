@@ -29,14 +29,11 @@ mcp:
   # Optional Tango command allowlist. Leave empty to include every command. Entries may be "command" or "Class.command".
   # list_devices, list_data and view_data are always included.
   include_only_functions: []
-  # Writable attributes offered as set_ and get_ tools, as Class.attribute globs; as in configs/mcp.yaml.
-  attribute_tools: [EELS.exposure_time, EELS.number_of_frames]
-  # Tool descriptions for commands whose device gives none (the EELS device of 06937bd gives none), added to an
-  # attribute tool's own. {command_timeout_s} becomes the bridge's command timeout.
-  descriptions:
-    EELS.acquire_eels_spectrum: "Acquire one EELS spectrum at this device's exposure_time and number_of_frames, and return its DATA/Tiled key. The Gatan filter must be in spectroscopy mode: initialize_eels sets it."
-    EELS.set_exposure_time: "One spectrum takes about exposure_time x number_of_frames plus readout: keep that well under the bridge's {command_timeout_s} s wait."
-    EELS.set_number_of_frames: "One spectrum takes about exposure_time x number_of_frames plus readout: keep that well under the bridge's {command_timeout_s} s wait."
+  # Attribute tools and command descriptions of the Spectra 300's servers, one file every endpoint of the stack names.
+  device_tools: configs/device_tools/spectra300.yaml
+  # This stack's instrument notes: notes_for reads them, and endpoint_info serves their text to agents in place of the
+  # notes seeded from the tool list (a twin's notes are never read here).
+  instrument_notes: configs/instrument_notes/spectra300.md
   # Optional JSONL log of tool calls. Empty disables it.
   tool_log: ""
   # Operator endpoint: bound to 127.0.0.1 so only this machine (the GUI) reaches
@@ -54,6 +51,9 @@ mcp:
   # The same checks before a device call as the agent endpoint (configs/mcp.yaml). On the twin only the
   # column-valve rule matches (the twin's classes have other names and declare their own args).
   preconditions: configs/preconditions/spectra300.yaml
+  # How long one device command may take, in seconds, as in configs/mcp.yaml: a slow scanned image on the microscope
+  # takes over 40 s, and the acquisition-time check allows a share of this.
+  command_timeout_s: 120
   safety:
     # Optional {"Class.command" or tool-name ("Class_command") glob: low|high}, first match wins, checked before the defaults in
     # asyncroscopy/safety/policy.py. Unknown commands are high risk.

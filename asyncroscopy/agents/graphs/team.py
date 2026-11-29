@@ -157,6 +157,9 @@ class TeamGraph:
             self._has_mapper = bool(devices_of_kind(info, "map"))
             self.catalog = ToolCatalog.from_info(info)
             stem = bool(devices_of_kind(info, "stem"))
+            self.memory = self.memory.scoped(info)  # this stack's notes only, never a twin's for a real instrument
+            if self.memory.notes_problem:
+                print(f"[agents] the instrument notes {self.memory.notes_source} the endpoint names were not read: {self.memory.notes_problem}")
             self.memory.seed_instrument(self.catalog, stem=stem)
             waits = bool((info.get("urls") or {}).get("analysis"))  # without it the analyst needs the analysis_job tools
             role = lambda name: role_of(name, self.team, self.catalog, stem, waits)  # noqa: E731

@@ -39,18 +39,19 @@ mcp:
     DigitalTwinCorrector: ["@high"]
     # Every other aberration corrector, whatever its class is called (the microscope's older server calls it CORRECTOR).
     "@corrector": ["@high"]
+    # The screen-current commands of every electron microscope, whatever its class is called: the older server
+    # (edf0d7e auto_script.py) sets the monochromator focus from a degree-11 fit with no clamp to the calibrated range,
+    # and its calibration steps the focus and leaves it moved if a step fails. Keyed by the device kind, not the class:
+    # a class key must hold every high-risk command of that class (tests/agents/test_agent_configs.py).
+    "@stem": [set_screen_current, calibrate_screen_current]
   permissions_file: outputs/permissions/permissions.json
   approval_ttl_s: 600
   include_only_functions: []
-  # Writable attributes offered as set_<attribute> and get_<attribute> tools, as Class.attribute globs. A direct write
-  # skips the checks of a device's own commands, so name each one. The EELS device keeps its exposure only as attributes.
-  attribute_tools: [EELS.exposure_time, EELS.number_of_frames]
-  # Tool descriptions for commands whose device gives none (the EELS device of 06937bd gives none), added to an
-  # attribute tool's own. {command_timeout_s} becomes the bridge's command timeout.
-  descriptions:
-    EELS.acquire_eels_spectrum: "Acquire one EELS spectrum at this device's exposure_time and number_of_frames, and return its DATA/Tiled key. The Gatan filter must be in spectroscopy mode: initialize_eels sets it."
-    EELS.set_exposure_time: "One spectrum takes about exposure_time x number_of_frames plus readout: keep that well under the bridge's {command_timeout_s} s wait."
-    EELS.set_number_of_frames: "One spectrum takes about exposure_time x number_of_frames plus readout: keep that well under the bridge's {command_timeout_s} s wait."
+  # Attribute tools and command descriptions of the Spectra 300's servers, one file every endpoint of the stack names.
+  device_tools: configs/device_tools/spectra300.yaml
+  # This stack's instrument notes: notes_for reads them, and endpoint_info serves their text to agents in place of the
+  # notes seeded from the tool list (a twin's notes are never read here).
+  instrument_notes: configs/instrument_notes/spectra300.md
   tool_log: ""
   # The other endpoints of this stack, as endpoint_info reports them; leave one out when it does not run. With analysis
   # (pytemlib_mcp.analysis_server: stitching, scoring) on the MCP host, wait_for_job also waits on assemble_map and

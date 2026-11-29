@@ -88,6 +88,8 @@ class ServerConfig:
     agent_profile: str | None = None  # agent profile file whose tool selection endpoint_info reports
     argument_hints: dict[str, dict] = field(default_factory=dict)  # the preconditions file's: args for commands that declare none
     beam_path: dict = field(default_factory=dict)  # the preconditions file's, checked (components.preconditions.check_beam_path)
+    instrument_notes: str | None = None  # mcp.instrument_notes: this stack's notes file, served as text (asyncroscopy.agents.memory)
+    acquisition_time: dict = field(default_factory=dict)  # the preconditions file's, checked (components.preconditions.check_acquisition_time)
 
     def high_overrides(self) -> dict[str, str]:
         """The mcp.safety.risk patterns that mark commands high: what a job's dry run must record, not pass through."""
@@ -125,6 +127,8 @@ class MCPServer:
         beam_path: dict | None = None,
         command_timeout_s: float | None = None,
         never: dict[str, list[str]] | None = None,
+        instrument_notes: str | None = None,
+        acquisition_time: dict | None = None,
     ) -> None:
         """
         Args:
@@ -173,6 +177,12 @@ class MCPServer:
             command_timeout_s: How long one device command may take. None: COMMAND_TIMEOUT_MILLIS.
             never: {Tango class or "*": [command names or Class.command globs]} that no endpoint runs, as for
                 ``policy.hard_blocked``: the agent endpoint lists and refuses them, the others do not serve them.
+            instrument_notes: This stack's instrument notes file, read on this machine: notes_for reads it, and
+                endpoint_info serves its text to agents (``asyncroscopy.agents.memory``). None: the notes seeded for
+                this stack, or $ASYNCROSCOPY_INSTRUMENT_NOTES.
+            acquisition_time: {"limit_s", "estimates": {"Class.command" or tool glob: {"product": [...], "what"}}}: an
+                acquisition whose time, estimated from device settings read at call time, is over the limit is refused.
+                None: no estimates. ``components.preconditions.check_acquisition_time``.
         """
         if endpoint_role not in ENDPOINT_ROLES:
             raise ValueError(f"endpoint_role must be one of {ENDPOINT_ROLES}, got {endpoint_role!r}")
@@ -189,6 +199,8 @@ class MCPServer:
             job_limits=limits, trace_follow=list(trace_follow or ([str(Path(trace_path).parent)] if trace_path else [])),
             verbose=verbose, auth=auth, agent_profile=agent_profile or None,
             argument_hints=dict(argument_hints or {}), beam_path=preconditions.check_beam_path(beam_path),
+            instrument_notes=str(Path(instrument_notes).resolve()) if instrument_notes else None,
+            acquisition_time=preconditions.check_acquisition_time(acquisition_time),
         )
         # A given database replaces the Tango database lookup. asyncroscopy.testing passes a device list this way.
         self.database = database if database is not None else Database(tango_host, tango_port)
@@ -240,12 +252,13 @@ class MCPServer:
         self.traces = trace_tools.register(self, cfg)
         self.turns = turns.register(self, cfg)
         self.permissions = permissions.register(self, cfg)
-        self.argument_check = preconditions.register(self, cfg.beam_path)
+        self.argument_check = preconditions.register(self, cfg.beam_path, cfg.acquisition_time)
         self.capabilities = capabilities.register(self, cfg)
         self.components = [self.data, self.skills, self.memory, self.reference, self.discovery, self.estop, self.jobs, self.traces, self.turns, self.permissions,
                            self.capabilities]
         self.add_interceptor(ReadBack(self))  # a setting is read back after the call that set it
         self._simulated: bool | None = None
+        self._memory_simulated: bool | None = None
         self.auth = endpoint_auth.attach(self, auth)  # None without mcp.auth
         self.permissions.attach()
         self.add_interceptor(TimedOut(self.command_timeout_s))
@@ -270,6 +283,14 @@ class MCPServer:
             devices = [d for prefix, d in self.devices.items() if prefix in acting]
             self._simulated = bool(devices) and all(_says_simulated(d.proxy) for d in devices)
         return bool(self._simulated)
+
+    def memory_simulated(self) -> bool:
+        """Whether the agent memory counts this stack as simulated: any device says simulated true. A mixed twin's
+        notes and lessons then never go into the hardware folder; ``stack_simulated`` keeps the stricter rule for
+        safety (binding, approvals)."""
+        if self._memory_simulated is None:
+            self._memory_simulated = self.stack_simulated() or any(_says_simulated(d.proxy) for d in self.devices.values())
+        return bool(self._memory_simulated)
 
     @property
     def command_timeout_s(self) -> float:
@@ -715,6 +736,10 @@ class MCPServer:
         tools = {f"{t.dev_class}.{t.command}".lower() for t in devices} | {t.name.lower() for t in devices}
         found += [f"description for {key!r} matches no tool; write it as Class.command or a tool name such as {example}"
                   for key in self.descriptions if key not in tools]
+        unchecked = self.acquisition_time_check.unchecked()
+        if unchecked:
+            found.append(f"acquisition time not checked for {', '.join(unchecked)}: no acquisition_time estimate in the stack's "
+                         "preconditions names them, so the bridge may stop waiting while one still acquires")
         self.risk_warnings = found
         for line in found + self.discovery_warnings:
             print(f"[safety] {line}")
@@ -866,6 +891,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--argument-hints-json", default="{}", help='{"Class.command" glob: {"args": [...]}}: args for commands whose device declares none.')
     parser.add_argument("--beam-path-json", default="", help='{"state_command", "blocked_when"}: what blocks an acquisition; empty: the defaults.')
     parser.add_argument("--never-json", default="{}", help='{"Class" or "*": [command, ...]}: commands no endpoint runs.')
+    parser.add_argument("--acquisition-time-json", default="", help='{"limit_s", "estimates"}: acquisitions estimated over the limit are refused; empty: none.')
+    parser.add_argument("--instrument-notes", default="", help="This stack's instrument notes file for notes_for; empty: the notes seeded for this stack.")
     parser.add_argument("--command-timeout-s", type=float, default=None, help="How long one device command may take; default: COMMAND_TIMEOUT_MILLIS.")
     parser.add_argument("--allow-remote-bind", action="store_true", help="Bind 0.0.0.0 even when the stack is not simulated; otherwise such a stack binds 127.0.0.1.")
     parser.add_argument("--auth-json", default="", help="The MCP config's auth section (bearer-token verification); empty: none.")
@@ -965,7 +992,8 @@ def main(argv: list[str] | None = None) -> int:
         permissions_file=args.permissions_file or None, approval_ttl_s=args.approval_ttl_s,
         attribute_tools=json.loads(args.attribute_tools_json), descriptions=json.loads(args.descriptions_json),
         argument_hints=json.loads(args.argument_hints_json), beam_path=json.loads(args.beam_path_json) if args.beam_path_json else None,
-        command_timeout_s=args.command_timeout_s, never=json.loads(args.never_json),
+        command_timeout_s=args.command_timeout_s, never=json.loads(args.never_json), instrument_notes=args.instrument_notes or None,
+        acquisition_time=json.loads(args.acquisition_time_json) if args.acquisition_time_json else None,
     )
     if args.transport == "streamable-http":
         print(f"Starting {args.name} at http://{args.http_host}:{args.http_port}/mcp for Tango DB {args.tango_host}:{args.tango_port}", flush=True)

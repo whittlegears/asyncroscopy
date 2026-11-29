@@ -42,6 +42,11 @@ BEAM_SETTINGS = {
     "max_beam_current_age_s": Setting(
         float, DEFAULT_MAX_BEAM_CURRENT_AGE_S, "Oldest screen-current measurement a dose budget accepts on hardware (asyncroscopy/routines/beam.py says why 15 min).",
     ),
+    "send_current_axes": Setting(
+        bool, False, "Send z and the tilts a tile move leaves alone as the stage reads them, not NaN: for an older "
+        "microscope server whose Tango STAGE.position write refuses NaN (initial-testing edf0d7e). This repository's "
+        "servers keep a NaN axis where it is themselves, from where it was last sent.",
+    ),
 }
 
 
@@ -206,6 +211,16 @@ class ScanningBeamProfile(InstrumentProfile):
     def revisit_seconds(self, revisit: dict) -> float:
         return revisit["imsize"] ** 2 * revisit["dwell_s"]
 
+    def call_seconds(self, p: dict, revisit: dict | None, tiles: bool = True) -> dict[str, float]:
+        """A tile's image and a revisit image are one acquire_scanned_image each: imsize x imsize x dwell_s."""
+        found = {"a tile image (imsize x imsize x dwell_s)": int(p["imsize"]) ** 2 * float(p["dwell_s"])} if tiles else {}
+        if revisit:
+            found["a revisit image (imsize x imsize x dwell_s)"] = self.revisit_seconds(revisit)
+        return {**found, **(self._extra_call_seconds(p) if tiles else {})}
+
+    def _extra_call_seconds(self, p: dict) -> dict[str, float]:
+        return {}
+
     def _spectra_dose(self, p: dict, current: float, fov: float, exposures: int) -> float:
         return 0.0
 
@@ -301,14 +316,31 @@ class ScanningBeamProfile(InstrumentProfile):
 
     def move(self, job: dict, x: float, y: float) -> bool:
         """Move to (x, y). The plan's z_m is sent when it has one; every other axis is NaN, so the stage leaves it
-        where it is and an x/y step never takes the path that changes z or a tilt."""
+        where it is and an x/y step never takes the path that changes z or a tilt. With ``send_current_axes`` (an older
+        server whose STAGE.position write refuses NaN) those axes are sent as the stage reads them now instead, and an
+        axis the stage does not report (beta on a single-tilt stage) is left out."""
         pose = job["pose"]
         # A move already under way from just before the job started would make this one refused.
         if not self.ctx.wait_for_stage(job):
             return False
-        axes = [math.nan if pose.get(axis) is None else float(pose[axis]) for axis in ("z", "alpha", "beta")]
+        if self.setting("send_current_axes"):
+            axes = self._current_axes(pose)
+        else:
+            axes = [math.nan if pose.get(axis) is None else float(pose[axis]) for axis in ("z", "alpha", "beta")]
         self.ctx.proxy(self.ctx.settings.microscope_device_address, timeout_s=self.stage_call_timeout_s()).move_stage([x, y, *axes])
         return self.ctx.wait_for_stage(job)
+
+    def _current_axes(self, pose: dict) -> list[float]:
+        """z, alpha and beta for a tile move: the pose's, else as the stage reads them now; a trailing axis the stage
+        does not report is left out."""
+        current = [float(v) for v in self.instrument().get_stage()]
+        axes = [float(pose[axis]) if pose.get(axis) is not None else (current[i] if i < len(current) else None)
+                for i, axis in enumerate(("z", "alpha", "beta"), start=2)]
+        while axes and axes[-1] is None:
+            axes.pop()
+        if len(axes) < 2 or any(v is None or not math.isfinite(v) for v in axes):
+            raise RuntimeError(f"the stage reads {current}, so a tile move cannot keep z and the tilts where they are; nothing was moved")
+        return axes
 
     def stage_call_timeout_s(self) -> float:
         """How long the Mapper waits for one move_stage: the instrument's own stage timeout (stage_call_timeout_s),

@@ -204,6 +204,52 @@ def test_a_teams_tracked_instrument_notes_are_read_and_not_reseeded(memory, monk
     assert "10 mW on graphene" in memory.notes_for("laser power on graphene")
 
 
+def test_notes_lessons_and_pages_follow_the_stack_a_twins_never_reach_a_real_instrument(memory, capsys):
+    from asyncroscopy.agents import memory as memory_module
+
+    memory_module._SAID_UNSCOPED.clear()
+    twin = memory.scoped({"stack_id": "tango://lab-a:9094", "simulated": True})
+    real = memory.scoped({"stack_id": "tango://lab-a:9094", "simulated": False})  # the same address as the twin
+    other = memory.scoped({"stack_id": "tango://lab-b:7000", "simulated": False})
+    assert memory.scoped({}) is memory and memory.instrument_file == memory.root / "INSTRUMENT.md"
+    assert len({twin.stack_dir, real.stack_dir, other.stack_dir}) == 3
+    assert twin.seed_instrument(catalog({"Spectro9Twin": "xrd.yaml"}))
+    assert twin.add_lesson("Spectro9Twin needs count_s below 3 on this twin") == "added"
+    twin.record_experiment("r1", "scan Spectro9Twin", "a scan", [], [], "met", [])
+    assert "Spectro9Twin" in twin.notes_for("Spectro9Twin devices count_s") and "(simulated)" in twin.instrument_file.read_text(encoding="utf-8")
+    assert {s for s, _ in twin.notes("Spectro9Twin count_s scan", 10**6)} >= {"INSTRUMENT.md", "LESSONS.md"}
+    assert "Spectro9Twin" not in real.notes_for("Spectro9Twin devices count_s scan") + other.notes_for("Spectro9Twin devices count_s scan")
+    # What lies at the top of the folder names no stack: a caller that knows none reads it, a stack does not, and says so once.
+    (memory.root / "INSTRUMENT.md").write_text("# Instrument\n\n## Devices\n\n- Spectro9Twin: a twin's corrector\n", encoding="utf-8")
+    assert "a twin's corrector" in memory.notes_for("Spectro9Twin corrector")
+    capsys.readouterr()
+    assert "a twin's corrector" not in real.notes_for("Spectro9Twin corrector")
+    real.notes_for("Spectro9Twin corrector")
+    assert capsys.readouterr().err.count("belong to no stack") == 1
+
+
+def test_a_stack_with_any_simulated_device_keeps_its_memory_with_the_simulated_ones(memory):
+    mixed = memory.scoped({"stack_id": "tango://localhost:9094", "simulated": False, "memory_simulated": True})
+    real = memory.scoped({"stack_id": "tango://localhost:9094", "simulated": False, "memory_simulated": False})
+    assert mixed.simulated and not real.simulated and mixed.stack_dir != real.stack_dir
+    assert mixed.stack_dir.name.startswith("simulated_") and real.stack_dir.name.startswith("hardware_")
+
+
+def test_the_notes_text_a_stacks_endpoint_serves_is_read_in_place_of_seeded_ones(memory, capsys):
+    from asyncroscopy.agents import memory as memory_module
+
+    memory_module._SAID_UNSCOPED.clear()
+    (memory.root / "LESSONS.md").parent.mkdir(parents=True, exist_ok=True)
+    (memory.root / "LESSONS.md").write_text("# Lessons\n\n- 2026-11-01: a twin lesson about C1A1\n", encoding="utf-8")
+    served = {"source": "lab9.md", "text": "# Lab 9\n\n## Focus\n\n- autofocus runs the C1A1 routine\n"}
+    real = memory.scoped({"stack_id": "tango://lab-9:9094", "simulated": False, "instrument_notes": served})
+    assert real.seed_instrument(catalog({"Spectro9": "xrd.yaml"})) is False and not real.instrument_file.exists()
+    found = real.notes("autofocus C1A1", 10**6)
+    assert found == [("lab9.md", "## Focus\n\n- autofocus runs the C1A1 routine")]  # the twin's lesson is not read
+    assert "belong to no stack" in capsys.readouterr().err  # said also when the config names the notes
+    assert memory.scoped({"stack_id": "x", "instrument_notes": {"source": "a.md", "text": " "}}).notes_text is None  # empty text: none
+
+
 def test_the_cli_lints_any_skill_by_name_or_path(capsys):
     assert skills_cli.main(["lint", str(RAMAN / "skills" / "raman_point_spectrum" / "SKILL.md")]) == 0
     assert skills_cli.main(["lint", "mapping"]) == 0

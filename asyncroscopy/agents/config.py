@@ -117,6 +117,10 @@ class AgentConfig:
         return McpServer(self.analysis_url or DEFAULT_ANALYSIS_URL, self._headers(), ledger=self.ledger, replies=profile.replies,
                          images=profile.images)
 
+    def known_info(self) -> dict:
+        """The endpoint_info already read in this run ({} when none was), without asking the endpoint."""
+        return dict(self._info or {})
+
     async def info(self) -> dict:
         """The instrument endpoint's endpoint_info (tool risks, job devices, analysis server); {} if it has none."""
         if self._info is None:

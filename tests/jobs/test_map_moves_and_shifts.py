@@ -75,6 +75,38 @@ def test_a_tile_move_changes_x_and_y_only_and_waits_for_the_instruments_stage_ti
     assert microscope.calls[-1][2] == 3e-6
 
 
+def test_for_a_server_that_refuses_nan_a_tile_move_sends_the_axes_as_the_stage_reads_them():
+    microscope = Microscope()
+    microscope.get_stage = lambda: [5e-6, 6e-6, 1e-7, 2.5, -1.0]
+    cls = get_profile("stem")
+    settings = MapSettings("m", profile={**{n: s.default for n, s in cls.settings.items()}, "send_current_axes": True})
+    profile = cls(MapContext(settings, lambda address, timeout_s=None: microscope, lambda job: False))
+    assert profile.move({"pose": {"z": None, "alpha": None, "beta": None}}, 1e-6, -2e-6)
+    assert microscope.calls[-1] == [1e-6, -2e-6, 1e-7, 2.5, -1.0]  # no NaN: z and the tilts stay as they read
+    profile.move({"pose": {"z": 3e-6, "alpha": None, "beta": None}}, 0.0, 0.0)
+    assert microscope.calls[-1] == [0.0, 0.0, 3e-6, 2.5, -1.0]  # the plan's z_m still wins
+    microscope.get_stage = lambda: [0.0, 0.0, 0.0, 1.0]  # a single-tilt stage reports no beta
+    profile.move({"pose": {"z": None, "alpha": None, "beta": None}}, 0.0, 0.0)
+    assert microscope.calls[-1] == [0.0, 0.0, 0.0, 1.0]
+    microscope.get_stage = lambda: [0.0, 0.0, math.nan, 1.0]
+    with pytest.raises(RuntimeError, match="cannot keep z and the tilts"):
+        profile.move({"pose": {"z": None, "alpha": None, "beta": None}}, 0.0, 0.0)
+
+
+def test_a_plan_with_one_command_longer_than_the_mapper_waits_is_refused():
+    from asyncroscopy.jobs.mapping import plan as plans
+
+    profile = stem(Microscope(), step_timeout_s=120.0)
+    tiled = {"imsize": 4096, "dwell_s": 1e-5, "per_tile": ["eds_point"], "eds_exposure_s": 1.0}
+    with pytest.raises(ValueError, match=r"step_timeout_s 120 s\): a tile image .* 167\.8 s"):
+        plans.check_call_times(profile, tiled, None)
+    plans.check_call_times(profile, {**tiled, "dwell_s": 1e-6}, None)  # about 17 s
+    with pytest.raises(ValueError, match="one EDS spectrum"):
+        plans.check_call_times(profile, {**tiled, "dwell_s": 1e-6, "eds_exposure_s": 200.0}, None)
+    with pytest.raises(ValueError, match="a revisit image"):
+        plans.check_call_times(profile, {**tiled, "dwell_s": 1e-6}, {"fov_m": 1e-8, "imsize": 4096, "dwell_s": 1e-5}, tiles=False)
+
+
 def test_only_a_missing_stage_moving_reads_as_arrived():
     profile = stem(Microscope(moving=_failed("UnsupportedCommand")))
     assert profile.ctx.wait_for_stage({}) is True

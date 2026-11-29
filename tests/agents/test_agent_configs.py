@@ -14,12 +14,12 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-import yaml
 from tango.server import Device
 
 from asyncroscopy.mcp.descriptors import DeviceInfo, describe_command
 from asyncroscopy.safety.policy import check_command_entries, hard_blocked, names_command
 from asyncroscopy.utils.commands import declared_hints
+from startup_scripts.config_schema import read_config
 
 ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = ROOT / "configs" / "mcp_dt.yaml"
@@ -27,7 +27,7 @@ REFERENCE = ROOT / "configs" / "mcp_dt.yaml"
 
 def _mcp(path: Path) -> dict:
     """The ``mcp`` section of a configuration run_mcp.py starts (one with an ``instrument`` section is a device stack)."""
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    raw = read_config(path)  # with its extends: chain merged in, as run_mcp.py reads it
     return {} if "instrument" in raw else raw.get("mcp") or {}
 
 
