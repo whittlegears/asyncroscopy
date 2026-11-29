@@ -29,6 +29,14 @@ mcp:
   # Optional Tango command allowlist. Leave empty to include every command. Entries may be "command" or "Class.command".
   # list_devices, list_data and view_data are always included.
   include_only_functions: []
+  # Writable attributes offered as set_ and get_ tools, as Class.attribute globs; as in configs/mcp.yaml.
+  attribute_tools: [EELS.exposure_time, EELS.number_of_frames]
+  # Tool descriptions for commands whose device gives none (the EELS device of 06937bd gives none), added to an
+  # attribute tool's own. {command_timeout_s} becomes the bridge's command timeout.
+  descriptions:
+    EELS.acquire_eels_spectrum: "Acquire one EELS spectrum at this device's exposure_time and number_of_frames, and return its DATA/Tiled key. The Gatan filter must be in spectroscopy mode: initialize_eels sets it."
+    EELS.set_exposure_time: "One spectrum takes about exposure_time x number_of_frames plus readout: keep that well under the bridge's {command_timeout_s} s wait."
+    EELS.set_number_of_frames: "One spectrum takes about exposure_time x number_of_frames plus readout: keep that well under the bridge's {command_timeout_s} s wait."
   # Optional JSONL log of tool calls. Empty disables it.
   tool_log: ""
   # Operator endpoint: bound to 127.0.0.1 so only this machine (the GUI) reaches

@@ -74,6 +74,28 @@ class Interceptor:
         return None
 
 
+class TimedOut(Interceptor):
+    """When the bridge stops waiting for an acting command, say the device may still be at work: a call sent again
+    acts again (a second exposure, a second move)."""
+
+    order = 90
+
+    def __init__(self, timeout_s: float) -> None:
+        self.timeout_s = timeout_s
+
+    def applies(self, tool: ToolDescriptor) -> bool:
+        return tool.acts
+
+    def on_error(self, call: Call, exc: Exception) -> Exception | None:
+        import tango
+
+        if not (isinstance(exc, tango.DevFailed) and any(e.reason == "API_DeviceTimedOut" for e in exc.args)):
+            return None
+        return TimeoutError(f"{call.tool.name} did not answer within the bridge's {self.timeout_s:g} s, but the device may still be "
+                            f"working on it. Do not call it again yet: check list_data (or the device's state) for its result first. "
+                            f"({describe_error(exc)})")
+
+
 def run_call(call: Call, interceptors: list[Interceptor], invoke: Callable[[tuple], Any]) -> Any:
     """Run one call through ``interceptors`` around ``invoke`` (the device command, JSON-safe reply). A ``before_call``
     that refuses by raising is told to every ``on_error`` (so the refusal is logged and traced) and raised as it is."""

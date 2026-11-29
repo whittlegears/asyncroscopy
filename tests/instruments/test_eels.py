@@ -164,3 +164,16 @@ def test_gatan_eels_acquires_saves_and_registers_spectrum(tmp_path):
         assert spectrum.attrs["dispersion_units"] == "eV/channel"
         assert spectrum.attrs["exposure_time"] == pytest.approx(0.05)
         assert spectrum.attrs["number_of_frames"] == 3
+
+
+def test_the_twin_has_no_eels_and_says_so(twin_proxy):
+    """The twin has no EELS model: it lists no EELS detector, and an EELS spectrum is refused in words."""
+    import json
+
+    import tango
+
+    assert json.loads(twin_proxy.get_detectors())["eels"] == []
+    with pytest.raises(tango.DevFailed) as refused:
+        twin_proxy.acquire_spectrum("eels")
+    message = refused.value.args[0].desc
+    assert "No spectrum detector named 'eels'" in message and "Spectrum detectors here: ['eds']" in message

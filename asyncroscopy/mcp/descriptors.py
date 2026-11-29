@@ -101,6 +101,7 @@ class DeviceInfo:
     plan_example: str | None = None
     in_types: dict[str, Any] = field(default_factory=dict)  # Tango input type of each command
     hints: dict[str, dict] = field(default_factory=dict)  # action_hints entry of each command
+    attribute_hints: dict[str, dict] = field(default_factory=dict)  # the hint of each attribute tool (asyncroscopy.mcp.attribute_tools)
     hints_unreadable: bool = False  # it has action_hints that could not be read: agents get only State and Status
 
     def kinds(self) -> set[str]:
