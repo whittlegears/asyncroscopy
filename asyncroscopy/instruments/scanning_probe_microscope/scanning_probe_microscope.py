@@ -20,6 +20,7 @@ import tango
 
 from asyncroscopy.instruments.instrument import Instrument
 from asyncroscopy.utils.commands import command
+from asyncroscopy.core.names import DEVICE_NOT_CONFIGURED
 
 class SPMMode(enum.IntEnum):
     CONTACT_AFM = 0
@@ -149,7 +150,7 @@ class SPMMicroscope(Instrument):
         proxy = self._device_proxies.get(name)
         if proxy is None:
             tango.Except.throw_exception(
-                'DeviceNotConfigured',
+                DEVICE_NOT_CONFIGURED,
                 f"No '{name}' device is configured. "
                 f"Set {name}_device_address in the Tango DB / config yaml.",
                 f'{name}',

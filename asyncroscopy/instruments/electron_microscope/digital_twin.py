@@ -49,6 +49,7 @@ from asyncroscopy.instruments.electron_microscope.twin.render import (
 )
 from asyncroscopy.instruments.electron_microscope.twin.elements import ELEMENTS
 from asyncroscopy.instruments.electron_microscope.twin.specimen import SpecimenContext
+from asyncroscopy.core.names import UNKNOWN_DETECTOR
 from asyncroscopy.utils.commands import action_hints_attribute
 
 __all__ = ["DEFAULT_ACQUISITION_DIR", "DigitalTwin"]
@@ -472,7 +473,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
         unknown = [d for d in detectors if d not in DETECTOR_SCALE]
         if unknown:
             tango.Except.throw_exception(
-                "UnknownDetector",
+                UNKNOWN_DETECTOR,
                 f"The twin simulates scanning detectors {sorted(d.lower() for d in DETECTOR_SCALE)}; got {unknown}.",
                 "acquire_scanned_image()",
             )

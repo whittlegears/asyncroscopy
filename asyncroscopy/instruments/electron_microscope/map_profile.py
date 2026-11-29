@@ -19,7 +19,7 @@ import tango
 
 from pathlib import Path
 
-from asyncroscopy.core.names import REGISTRABLE_SUFFIXES
+from asyncroscopy.core.names import REGISTRABLE_SUFFIXES, UNSUPPORTED_COMMAND
 
 from asyncroscopy.instruments.scanning_beam_profile import BEAM_SETTINGS, ScanningBeamProfile
 from asyncroscopy.jobs.job_device import done_count
@@ -103,7 +103,7 @@ class STEMProfile(ScanningBeamProfile):
             try:
                 key = self.ctx.proxy(self.ctx.settings.microscope_device_address, timeout_s=1.5 * seconds + 60.0).acquire_spectrum_image(points)
             except tango.DevFailed as exc:
-                if not exc.args or exc.args[0].reason != "UnsupportedCommand":
+                if not exc.args or exc.args[0].reason != UNSUPPORTED_COMMAND:
                     raise
                 job["spectrum_image_native"] = False  # asked once per job because the backend's answer does not change
             else:

@@ -52,6 +52,28 @@ def _matches(tool: ToolDescriptor, patterns) -> bool:
     return any(fnmatchcase(k, str(p).lower()) for p in patterns for k in keys)
 
 
+def device_groups(server: MCPServer, state_from: dict[str, str]) -> dict[str, int]:
+    """{tool prefix: group} of the devices ``beam_path.state_from`` relates: a device with a tool that matches a pattern
+    and a device whose class matches its class glob are one instrument (joined transitively). A device it does not
+    name is not in the result."""
+    group: dict[str, str] = {}
+
+    def root(prefix: str) -> str:
+        while group.setdefault(prefix, prefix) != prefix:
+            prefix = group[prefix]
+        return prefix
+
+    tools = [t for t in server.descriptors.values() if not t.native and t.device]
+    for pattern, class_glob in state_from.items():
+        sources = {t.device for t in tools if _matches(t, [pattern])}
+        targets = {d.prefix for d in server.devices.values() if fnmatchcase(d.dev_class.lower(), class_glob.lower())}
+        for a in sources:
+            for b in targets:
+                group[root(a)] = root(b)
+    roots = sorted({root(p) for p in list(group)})
+    return {p: roots.index(root(p)) for p in list(group)}
+
+
 class ArgumentCheck(Interceptor):
     order = 4  # first of the interceptors; on the agent endpoint the permissions gate also asks it before anything else
 
@@ -85,6 +107,7 @@ class BeamPathCheck(Interceptor):
         self.state_command = beam_path["state_command"]
         self.state_from = beam_path["state_from"]
         self.blocked_when = beam_path["blocked_when"]
+        server.beam_path_check = self
 
     def applies(self, tool: ToolDescriptor) -> bool:
         return bool(self.blocked_when) and tool.action_role.startswith("acquire.")

@@ -29,6 +29,7 @@ from tango.server import attribute, device_property
 
 from asyncroscopy.instruments.scanning_beam import BEAM_ADDRESSES, ScanningBeamInstrument, check_scan, hardware_call, refuses, unsupported
 from asyncroscopy.utils.commands import command
+from asyncroscopy.core.names import UNKNOWN_DETECTOR
 
 # The base connects these detector and sub-device proxies. Each name maps to the device property that holds its address.
 DETECTOR_ADDRESSES = {
@@ -192,7 +193,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         proxy = self._detector_proxies.get(detector_name) if detector_name in SPECTRUM_DETECTORS else None
         if proxy is None:
             tango.Except.throw_exception(
-                'UnknownDetector',
+                UNKNOWN_DETECTOR,
                 f"No spectrum detector named '{detector_name}'. Spectrum detectors here: {self._spectrum_detector_names()}. "
                 "For a scanned image (haadf, bf, adf, se) use acquire_scanned_image.",
                 'acquire_spectrum()',
@@ -209,7 +210,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
             raise ValueError(f"points must be between 2 and {int(self.max_spectrum_image_points)}, got {points}")
         proxy = self._detector_proxies.get("eds")
         if proxy is None:
-            tango.Except.throw_exception('UnknownDetector', f"No spectrum detector named 'eds'. Spectrum detectors here: {self._spectrum_detector_names()}.", 'acquire_spectrum_image()')
+            tango.Except.throw_exception(UNKNOWN_DETECTOR, f"No spectrum detector named 'eds'. Spectrum detectors here: {self._spectrum_detector_names()}.", 'acquire_spectrum_image()')
         return self._acquire_spectrum_image(points, proxy.exposure_time)
 
     @command(dtype_out=str, risk="high", role="acquire.other", routine=True)

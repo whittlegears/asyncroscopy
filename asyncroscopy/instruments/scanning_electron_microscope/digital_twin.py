@@ -26,6 +26,7 @@ from asyncroscopy.instruments.scanning_beam_twin import ScanningBeamTwin
 from asyncroscopy.instruments.scanning_electron_microscope.scanning_electron_microscope import ScanningElectronMicroscope
 from asyncroscopy.routines.beam import DEFAULT_BEAM_CURRENT_PA
 from asyncroscopy.sim.dose import DoseMap, DoseParams
+from asyncroscopy.core.names import UNKNOWN_DETECTOR
 
 # Maps each SEM detector to the renderer signal that stands in for it.
 SIGNALS = {"SE": "HAADF", "BSE": "ADF"}
@@ -155,7 +156,7 @@ class DigitalTwinSEM(ScanningBeamTwin, ScanningElectronMicroscope):
         detectors = list(dict.fromkeys(d.upper() for d in detector_list))
         unknown = [d for d in detectors if d not in SIGNALS]
         if unknown:
-            tango.Except.throw_exception("UnknownDetector", f"The SEM twin simulates scanning detectors {sorted(d.lower() for d in SIGNALS)}; got {unknown}.", "acquire_scanned_image()")
+            tango.Except.throw_exception(UNKNOWN_DETECTOR, f"The SEM twin simulates scanning detectors {sorted(d.lower() for d in SIGNALS)}; got {unknown}.", "acquire_scanned_image()")
         frame = self._scan_frame(int(imsize), float(dwell_time), scan_region)
         images = [self._render(d, frame) for d in detectors]
         record = frame["record"]
