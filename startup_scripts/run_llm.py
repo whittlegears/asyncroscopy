@@ -129,6 +129,9 @@ def load_config(path: Path) -> Config:
     operator_port = values['agent.workflow_operator_port'] or 0
     if not 0 <= operator_port <= 65535 or operator_port == values['agent.http_port']:
         problems.append(f'agent.workflow_operator_port must be 0 (a free port) or a port up to 65535 other than agent.http_port, not {operator_port!r}')
+    elif operator_port and values['agent.endpoint_role'] == 'operator':
+        print(f'Warning: {path.name}: agent.workflow_operator_port is ignored with agent.endpoint_role operator; '
+              'this endpoint serves the approvals on agent.http_port.', file=sys.stderr)
     try:
         urls = endpoint_urls(values['agent.urls'], 'agent.urls')
     except ValueError as exc:
@@ -256,8 +259,13 @@ def main(argv: list[str] | None = None) -> int:
     # Its own state file, so a cleanup never touches the server stack or another agent.
     state_name = f"run_llm_{config.agent.name}_{config.agent.http_port}"
     if args.cleanup:
-        with ProcessManager(name=state_name):
-            pass
+        with ProcessManager(name=state_name) as manager:
+            state_dir = manager.state_dir
+        # Also a run on this port recorded under another agent.name (the name was changed since, as in the
+        # Asyncroscopy_Agent_MCP to Asyncroscopy_Workflow_MCP rename).
+        for other in sorted(state_dir.glob(f'run_llm_*_{config.agent.http_port}.json')):
+            with ProcessManager(name=other.stem):
+                pass
         print('Stopped processes left by an earlier run.')
         return 0
 

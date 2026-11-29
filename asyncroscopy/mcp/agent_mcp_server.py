@@ -57,6 +57,7 @@ def with_images(answer: str, images: list[dict]):
 # What query_agent may run. The empty string is the swarm and the rest are the named graphs.
 GraphName = Literal["", *AGENT_GRAPHS]
 ENDPOINT_ROLES = ("agent", "operator")
+WORKFLOW_APPROVALS = "workflow_approvals"  # endpoint_info.serves of the workflow operator endpoint; apps find it by this
 # The workflow operator endpoint's tools as action-space entries: (tool, role, risk, effect).
 OPERATOR_ACTIONS = (("review_workflow", "setting.read", "low", "observe"), ("approve_workflow", "other", "high", "act"),
                     ("reject_workflow", "other", "high", "act"))
@@ -212,10 +213,10 @@ class AgentMCPServer:
             if self.urls.get("workflow_operator"):
                 # urls.workflow_operator is a person's endpoint: an app calls it when a person presses a button and
                 # never gives its tools to a model. started_here: this process serves it (else it was configured).
-                info["operator_endpoints"] = {"workflow_operator": {"serves": "workflow_approvals", "for": "apps, not models",
+                info["operator_endpoints"] = {"workflow_operator": {"serves": WORKFLOW_APPROVALS, "for": "apps, not models",
                                                                     "started_here": self.operator is not None}}
             return info
-        return {"role": self.endpoint_role, "serves": "workflow_approvals", "urls": dict(self.urls),
+        return {"role": self.endpoint_role, "serves": WORKFLOW_APPROVALS, "urls": dict(self.urls),
                 "library": str(self.workflows.library.root.resolve()), "state_dir": str(self.workflows.state_dir.resolve()),
                 "tools": [fn.__name__ for fn in self.operator_tools()]}
 

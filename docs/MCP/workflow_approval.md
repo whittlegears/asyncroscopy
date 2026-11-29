@@ -43,9 +43,12 @@ No agent can call these tools.
   endpoint binds elsewhere (`allow_remote_bind`); `run_llm.py` and `agent_mcp_server --endpoint-role operator` refuse
   any other host. Anyone who can reach the port can approve, in the same way that anyone who can run the command on
   this host can approve.
-- The login in each record is the account the endpoint runs under (`getpass.getuser()` in that process). If the
-  library has `approvers.json`, only those logins may approve or reject, as on the command line. `approver` is the
-  name the person gives, and is kept as `by`.
+- The login in each record is the account the endpoint's process runs under (`getpass.getuser()`). The endpoint
+  now runs in the workflow server's process, so this is the workflow server's login, not the login of the person at
+  the GUI. If the library has `approvers.json`, the endpoint approves or rejects only when that login is in the
+  list. The list therefore controls which workflow server's account may record approvals. It does not identify the
+  person. The person is `approver`, the name they type, kept as `by`. The command line (`python -m
+  asyncroscopy.workflows approve`) records the login of whoever runs it, and `approvers.json` applies to that login.
 
 ## Start it
 
