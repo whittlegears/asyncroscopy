@@ -122,6 +122,12 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     scan_shear = _prop(float, 0.0, "Scan shear (x shift per unit y).")
     scan_flyback_compression = _prop(float, 0.0, "Left-edge compression after flyback (fraction).")
     fov_scale_error = _prop(float, 0.0, "Field-of-view calibration error (fraction).")
+    # Hidden: an image shift s moves the field on the sample by [[xx, xy], [yx, yy]] @ s. The identity is a deflector
+    # aligned with the stage axes. image_shift_to_stage is the operator's own measurement of this matrix.
+    image_shift_frame_xx = _prop(float, 1.0, "Field move along x per metre of image shift x (hidden).")
+    image_shift_frame_xy = _prop(float, 0.0, "Field move along x per metre of image shift y (hidden).")
+    image_shift_frame_yx = _prop(float, 0.0, "Field move along y per metre of image shift x (hidden).")
+    image_shift_frame_yy = _prop(float, 1.0, "Field move along y per metre of image shift y (hidden).")
     # The errors, dynamics and drift of the stage belong to the STAGE device DigitalTwinSTAGE. The clock belongs to the microscope.
     time_scale = _prop(float, 0.0, "Real seconds slept per simulated second (0 = never wait).")
     # EDS
@@ -183,6 +189,8 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
                 convergence_mrad=float(self.convergence_angle_mrad),
             ),
         )
+        self._image_shift_frame = np.array([[float(self.image_shift_frame_xx), float(self.image_shift_frame_xy)],
+                                            [float(self.image_shift_frame_yx), float(self.image_shift_frame_yy)]])
         self._scan_params = ScanParams(
             flyback_s=float(self.scan_flyback_time),
             line_jitter_px=float(self.scan_line_jitter_px),
@@ -349,7 +357,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     def _focus_truth(self) -> dict:
         """The column's effective C1 at the beam position (specimen height included) and its A1, in metres."""
         ab = self._aberrations()
-        x, y = (float(v) for v in self._stage.true[:2] + self._image_shift)
+        x, y = (float(v) for v in self._stage.true[:2] + self._field_shift())
         c1 = ab.get("C10", 0.0) * 1e-9 - float(self._specimen.height_at(x, y))
         a1 = [ab.get("C12a", 0.0) * 1e-9, ab.get("C12b", 0.0) * 1e-9]
         return {
@@ -482,7 +490,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
             a = np.deg2rad(self._scan_params.rotation_deg)
             x, y = np.cos(a) * x - np.sin(a) * y, np.sin(a) * x + np.cos(a) * y
         # The beam is placed in the frame of the scan. The image shift moves that frame with it, as on the instrument.
-        return self._stage.true_xy_at(t) + self._image_shift + np.array([x, y])
+        return self._stage.true_xy_at(t) + self._field_shift() + np.array([x, y])
 
     def _areal_density(self, xy: np.ndarray) -> dict[str, float]:
         """Atoms per square angstrom of each element along the beam at a sample point."""
@@ -640,6 +648,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
                 "simulated_time_s": self._clock.now(),
                 "dose": self._dose.summary(),
                 "focus": {**self._focus_truth(), "hidden_error": self._focus_error},
+                "image_shift_frame": self._image_shift_frame.tolist(),
             }
         )
 

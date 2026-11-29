@@ -1,6 +1,6 @@
 # An instrument profile: see asyncroscopy/calibration/profile.py for the format and how to use it.
 #
-# Only detector_offset and detector_read_noise are measured on the instrument (they have a "measured" date and n,
+# Only detector_offset, detector_read_noise and the four image_shift_frame_* are measured on the instrument (they have a "measured" date and n,
 # the number of measurements). The other values are the ones configs/digital_twin_mapping.yaml uses, from a paper, a
 # specification or a guess. The detector gain is not measured, so the twin's signal against this dark level is not
 # yet the instrument's. The ranges are rough
@@ -37,6 +37,15 @@ parameters:
   scan_rotation_deg: {device: instrument, value: 0.3, range: [-2.0, 2.0], unit: deg, source: placeholder}
   scan_flyback_compression: {device: instrument, value: 0.05, range: [0.0, 0.15], unit: fraction, source: placeholder}
   fov_scale_error: {device: instrument, value: 0.01, range: [-0.05, 0.05], unit: fraction, source: placeholder}
+  # Image-shift frame: field move = [[xx, xy], [yx, yy]] @ image shift, in the image's x (columns) and y (rows). Fitted by
+  # pyTEMlib register_tiles (estimate_frame, then scan_linear) on the 30 real tiles of the 4 x 4 image-shift map of
+  # 2026-11-28 (run 2fcfb2c7b99d, map_5cd5fc168ac4; 100 nm field, stage still); 153 of 154 pair matches used, median
+  # residual 0.19 px. det -0.965: x is reversed, then turned 11.8 deg; scales 1.030 and 0.937. sigma: the fit's stderr.
+  # One map (n = 1), at one field of view and one deflector setting: not known to hold at others.
+  image_shift_frame_xx: {device: instrument, value: -0.978048, sigma: 0.0123, unit: ratio, n: 1, source: "4x4 image-shift map, live_20261128, fit_image_shift_frame.py", measured: "2026-11-28"}
+  image_shift_frame_xy: {device: instrument, value: -0.156993, sigma: 0.0125, unit: ratio, n: 1, source: "4x4 image-shift map, live_20261128, fit_image_shift_frame.py", measured: "2026-11-28"}
+  image_shift_frame_yx: {device: instrument, value: -0.244691, sigma: 0.0123, unit: ratio, n: 1, source: "4x4 image-shift map, live_20261128, fit_image_shift_frame.py", measured: "2026-11-28"}
+  image_shift_frame_yy: {device: instrument, value: 0.947082, sigma: 0.0125, unit: ratio, n: 1, source: "4x4 image-shift map, live_20261128, fit_image_shift_frame.py", measured: "2026-11-28"}
   # Focus
   focus_drift_m: {device: instrument, value: 3.0e-8, range: [5.0e-9, 5.0e-7], unit: m, source: placeholder}
   astigmatism_drift_m: {device: instrument, value: 5.0e-9, range: [1.0e-9, 1.0e-7], unit: m, source: placeholder}

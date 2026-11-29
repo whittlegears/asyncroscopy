@@ -132,10 +132,10 @@ MAPPING_TWIN_PROPERTIES = {
     "time_scale": 0.0,
 }
 
-# The dark level and read noise measured on the Spectra 300 (its profile), for the old-server twin.
-SPECTRA300_DARK = {name: value for name, value in instrument_profile.twin_properties(
-    instrument_profile.load(Path(__file__).resolve().parents[1] / "configs" / "profiles" / "spectra300.yaml"))["instrument"].items()
-    if name in ("detector_offset", "detector_read_noise")}
+# Every instrument parameter measured on the Spectra 300 (its profile has a measured date), for the live twin.
+SPECTRA300_MEASURED = {name: float(entry["value"]) for name, entry in instrument_profile.load(
+    Path(__file__).resolve().parents[1] / "configs" / "profiles" / "spectra300.yaml")["parameters"].items()
+    if entry.get("measured") and entry.get("device", "instrument") == "instrument"}
 
 DRIFT_TWIN_PROPERTIES = {
     **MAPPING_TWIN_PROPERTIES,
@@ -253,6 +253,7 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                 {"name": "asyncroscopy/scan/livedrift", "properties": {}},
                 {"name": "asyncroscopy/scan/tuner", "properties": {}},
                 {"name": "asyncroscopy/scan/sem", "properties": {}},
+                {"name": "asyncroscopy/scan/live20261128", "properties": {}},
                 *({"name": f"asyncroscopy/scan/specimen_{source}", "properties": {}} for source in SPECIMEN_TWINS),
             ],
         },
@@ -422,14 +423,15 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                     },
                 },
                 {
-                    # As the 06937bd device server, for tests/twin/test_twin_live_20261128.py.
-                    "name": "asyncroscopy/digitaltwin/oldserver",
+                    # The Spectra 300 as measured on 2026-11-28, run by the 06937bd device server, for
+                    # tests/twin/test_twin_live_20261128.py.
+                    "name": "asyncroscopy/digitaltwin/live20261128",
                     "properties": {
-                        "scan_device_address": "asyncroscopy/scan/default",
+                        "scan_device_address": "asyncroscopy/scan/live20261128",
                         "acquisition_save_directory": prop_path(data_save_dir),
                         "ground_truth_directory": prop_path(ground_truth_dir),
                         "sample_particle_count": 20,
-                        **SPECTRA300_DARK,
+                        **SPECTRA300_MEASURED,
                         "frame_metadata": False,
                         "strict_words": False,
                         "serve_action_hints": False,
@@ -1128,8 +1130,13 @@ def afm_twin_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
 
 
 @pytest.fixture(scope="session")
-def old_server_twin_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
-    return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/digitaltwin/oldserver"))
+def live_twin_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
+    return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/digitaltwin/live20261128"))
+
+
+@pytest.fixture(scope="session")
+def live_scan_proxy(tango_ctx: MultiDeviceTestContext) -> tango.DeviceProxy:
+    return tango.DeviceProxy(tango_ctx.get_device_access("asyncroscopy/scan/live20261128"))
 
 
 @pytest.fixture(scope="session")

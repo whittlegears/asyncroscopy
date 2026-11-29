@@ -95,7 +95,7 @@ uv run python -m asyncroscopy.calibration.profile configs/profiles/spectra300.ya
 
 A profile gives three twins. Every parameter at its value is the twin of this instrument. `--draw SEED` draws each from its value and sigma: a twin that might be this instrument, for seeing how much the uncertainty matters. `--draw SEED --across` draws each from its range: a twin of some instrument of this kind, for training a model that must not depend on one microscope.
 
-In the shipped Spectra 300 profile only `detector_offset` and `detector_read_noise` are measured (three dark frames, valves closed, 2026-11-28; each entry gives its source and `n`). The detector gain is not measured. The other values are the mapping config's and their ranges are rough guesses.
+In the shipped Spectra 300 profile only `detector_offset` and `detector_read_noise` (three dark frames, valves closed) and the four `image_shift_frame_*` (one 4 x 4 image-shift map: x reversed, turned 11.8 degrees, det -0.965) are measured, on 2026-11-28; each entry gives its source and `n`. A map that takes the image shift as the identity places the tiles of that twin wrongly, as it did on the instrument. The detector gain is not measured. The other values are the mapping config's and their ranges are rough guesses.
 
 ## The stage device
 
@@ -120,7 +120,7 @@ All new effects default to off, so `configs/DigitalTwin.yaml` behaves like an id
 | Focus | `focus_offset_m`, `astigmatism_offset_a_m/b_m`, `focus_drift_m`, `astigmatism_drift_m`, `autofocus_residual_m`, `autofocus_frames` |
 | Optics | `acceleration_voltage`, `convergence_angle_mrad`, `probe_current_pa` (reported as the measured `beam_current_pa`), `haadf_z_exponent`, `haadf_scattering_scale`, `atomic_pixel_threshold` |
 | Detector | `detector_gain`, `detector_offset`, `detector_read_noise`, `detector_gain_drift` (fraction), `detector_offset_drift` (counts) |
-| Scan | `scan_flyback_time`, `scan_line_jitter_px`, `scan_rotation_deg`, `scan_shear`, `scan_flyback_compression`, `fov_scale_error` |
+| Scan | `scan_flyback_time`, `scan_line_jitter_px`, `scan_rotation_deg`, `scan_shear`, `scan_flyback_compression`, `fov_scale_error`, and the hidden image-shift frame `image_shift_frame_xx/xy/yx/yy` (the field moves by that matrix times the shift; identity by default) |
 | Stage (properties of the `DigitalTwinSTAGE` device, under `devices: stage:`) | `stage_move_noise_std`, `stage_bias_x/y`, `stage_reported_noise_std`, `stage_backlash_x/y`, `stage_speed`, `stage_move_overhead`, `stage_settle_drift`, `stage_settle_tau`, `drift_rate_per_min`, `drift_random_walk`, and the travel limits `x_limits_m`, `y_limits_m`, `z_limits_m` |
 | Time | `time_scale` |
 | EDS | `eds_fwhm_mn_ka`, `eds_solid_angle`, `eds_dead_time`, `eds_channels`, `eds_energy_max` |
