@@ -1331,3 +1331,15 @@ def test_review_and_approve_agree_on_an_expired_approval(tmp_path, monkeypatch):
     assert review["approval_expired"] and review["can_approve"] and review["why_not"] is None
     renewed = run(tools["approve_workflow"](name="tiles_only", approver="sam", expected_hash=reviewed))
     assert renewed["ok"] and renewed["approval"]["expires"] is None
+
+
+def test_the_run_folder_follows_the_outputs_setting_and_not_the_start_folder(tmp_path):
+    import os, subprocess, sys
+    from pathlib import Path
+    from asyncroscopy import settings
+    outputs, elsewhere = tmp_path / "lab_outputs", tmp_path / "another_folder"
+    elsewhere.mkdir()
+    code = "from asyncroscopy.workflows import runner, library; print(runner.DEFAULT_STATE_DIR); print(library.DEFAULT_LIBRARY)"
+    env = {**os.environ, settings.OUTPUTS_ENV: str(outputs), "PYTHONPATH": os.getcwd()}
+    lines = subprocess.run([sys.executable, "-c", code], cwd=elsewhere, env=env, capture_output=True, text=True, check=True).stdout.split()
+    assert [Path(p) for p in lines] == [outputs.resolve() / "workflows", outputs.resolve() / "workflows" / "library"]

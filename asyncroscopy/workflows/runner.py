@@ -44,6 +44,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command, interrupt
 
+from asyncroscopy import settings
 from asyncroscopy.core.fileio import file_lock
 
 from asyncroscopy.agents.mcp_tools import McpServer
@@ -52,7 +53,8 @@ from .checks import switched_off_nodes
 from .turns import Turn, acting_ahead
 from .graph import Workflow, get_workflow, recursion_limit
 
-DEFAULT_STATE_DIR = Path("outputs/workflows")
+# Under the stack's outputs folder (ASYNCROSCOPY_OUTPUTS), so a server started from another folder finds the same runs.
+DEFAULT_STATE_DIR = settings.get().output("workflows")
 # Runs going on in this process by run id. ``progress`` reads it.
 LIVE: dict[str, BlockContext] = {}
 TWIN_ONLY = ("this endpoint does not say its stack is simulated. Workflows run on a digital twin unless hardware is allowed "

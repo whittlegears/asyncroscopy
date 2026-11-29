@@ -39,10 +39,12 @@ import json
 import time
 from pathlib import Path
 
+from asyncroscopy import settings
+
 from .authoring import NotAWorkflow, load_source
 from .graph import Workflow, all_workflows
 
-DEFAULT_LIBRARY = Path("outputs/workflows/library")
+DEFAULT_LIBRARY = settings.get().output("workflows", "library")  # beside the runs (runner.DEFAULT_STATE_DIR)
 SHIPPED, APPROVED, DRAFT = "shipped", "approved", "draft"
 ANY_INSTRUMENT = "any"
 KEPT_REHEARSALS = 10  # per workflow, newest last
