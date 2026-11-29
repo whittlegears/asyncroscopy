@@ -86,6 +86,7 @@ class ServerConfig:
     auto_routine: dict[str, list[str]] | None = None  # from mcp.safety.auto_routine. None means the routine declarations of the devices apply.
     urls: dict[str, str | None] = field(default_factory=endpoint_urls)
     needs_approval: dict[str, list[str]] = field(default_factory=dict)
+    never: dict[str, list[str]] = field(default_factory=dict)  # mcp.never: commands no endpoint runs, besides policy.hard_blocked
     permissions_file: str = ""
     approval_ttl_s: float = default_approval_ttl_s
     job_limits: dict[str, float] = field(default_factory=dict)
@@ -129,6 +130,7 @@ class MCPServer:
         argument_hints: dict[str, dict] | None = None,
         beam_path: dict | None = None,
         command_timeout_s: float | None = None,
+        never: dict[str, list[str]] | None = None,
     ) -> None:
         """
         Args:
@@ -170,6 +172,8 @@ class MCPServer:
             beam_path: {"state_command", "state_from", "blocked_when"}: every endpoint refuses an acquisition while a
                 related state reading says the beam path is blocked. None: asyncroscopy.routines.beam's defaults.
             command_timeout_s: How long one device command may take. None: COMMAND_TIMEOUT_MILLIS.
+            never: {Tango class or "*": [command names or Class.command globs]} that no endpoint runs, as for
+                ``policy.hard_blocked``: the agent endpoint lists and refuses them, the others do not serve them.
         """
         if endpoint_role not in ENDPOINT_ROLES:
             raise ValueError(f"endpoint_role must be one of {ENDPOINT_ROLES}, got {endpoint_role!r}")
@@ -181,7 +185,7 @@ class MCPServer:
             name=name, endpoint_role=endpoint_role, data_device_address=data_device_address,
             risk_overrides=check_overrides(risk_overrides),
             auto_routine=None if auto_routine is None else dict(auto_routine), urls=endpoint_urls(urls),
-            needs_approval=check_command_entries(needs_approval),
+            needs_approval=check_command_entries(needs_approval), never=_never_entries(never),
             permissions_file=str(Path(permissions_file or settings.get().permissions_file).resolve()), approval_ttl_s=float(approval_ttl_s),
             job_limits=limits, trace_follow=list(trace_follow or ([str(Path(trace_path).parent)] if trace_path else [])),
             verbose=verbose, auth=auth, agent_profile=agent_profile or None,
@@ -285,6 +289,10 @@ class MCPServer:
         """The agent run of the current request (X-Asyncroscopy-Run; "" without one). Agents open a new MCP
         session for every call, so a held run_job is found again by caller and run, not by session."""
         return self._header(RUN_HEADER)
+
+    def never_runs(self, dev_class: str, command: str) -> bool:
+        """Whether no endpoint may run the command: the fixed hard-block set or the config's mcp.never."""
+        return hard_blocked(dev_class, command) or names_command(self.config.never, dev_class, command, acts=False, risk="low")
 
     def client_scope(self) -> str:
         """The client of the current request, for state that must follow one client from call to call (the turn, the
@@ -444,7 +452,7 @@ class MCPServer:
             marked_high = any(level == "high" and fnmatchcase(name, pattern.lower()) for pattern, level in self.config.risk_overrides.items())
             if marked_high or not (is_read_only(dev_class, command_name, self.config.risk_overrides) or command_name in ("job_status", "results")):
                 return False
-        if self.endpoint_role == "operator" and hard_blocked(dev_class, command_name):
+        if self.endpoint_role != "agent" and self.never_runs(dev_class, command_name):
             return False
         allowed = self.include_only_functions
         return not allowed or names_command({"*": allowed}, dev_class, command_name)
@@ -690,7 +698,7 @@ class MCPServer:
         found = []
         for dev_class in sorted(c for c in rules if c != "*" and not c.startswith("@")):
             unheld = sorted(t.command for t in devices if t.dev_class == dev_class and t.held_risk == "high" and t.acts and t.command
-                            and not names_command(rules, dev_class, t.command, t.acts, t.held_risk) and not hard_blocked(dev_class, t.command))
+                            and not names_command(rules, dev_class, t.command, t.acts, t.held_risk) and not self.never_runs(dev_class, t.command))
             if unheld:
                 found.append(f"needs_approval holds some {dev_class} commands but not its high-risk {', '.join(unheld)}; "
                              f"list them too, or write {dev_class}: [\"@high\"]")
@@ -824,6 +832,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--job-limits-json", default="{}", help='{"max_duration_s": ..., "max_dose_e_per_a2": ...}: run_job refuses plans over these.')
     parser.add_argument("--argument-hints-json", default="{}", help='{"Class.command" glob: {"args": [...]}}: args for commands whose device declares none.')
     parser.add_argument("--beam-path-json", default="", help='{"state_command", "blocked_when"}: what blocks an acquisition; empty: the defaults.')
+    parser.add_argument("--never-json", default="{}", help='{"Class" or "*": [command, ...]}: commands no endpoint runs.')
     parser.add_argument("--command-timeout-s", type=float, default=None, help="How long one device command may take; default: COMMAND_TIMEOUT_MILLIS.")
     parser.add_argument("--allow-remote-bind", action="store_true", help="Bind 0.0.0.0 even when the stack is not simulated; otherwise such a stack binds 127.0.0.1.")
     parser.add_argument("--auth-json", default="", help="The MCP config's auth section (bearer-token verification); empty: none.")
@@ -841,6 +850,16 @@ def check_port_free(host: str, port: int) -> str | None:
     finally:
         probe.close()
     return None
+
+
+def _never_entries(raw: dict | None) -> dict[str, list[str]]:
+    """mcp.never checked: names and globs by class or "*" only. A selector (@high) or a device-kind key needs what
+    discovery decides, and the operator endpoint must know before that which commands it does not serve."""
+    checked = check_command_entries(raw or {}, "never")
+    selectors = sorted({e for entries in checked.values() for e in entries if e.startswith("@")} | {k for k in checked if k.startswith("@")})
+    if selectors:
+        raise ValueError(f"never takes command names and Class.command globs by class, not {', '.join(selectors)}")
+    return checked
 
 
 def _annotations(acts: bool) -> ToolAnnotations:
@@ -912,7 +931,7 @@ def main(argv: list[str] | None = None) -> int:
         auto_routine=json.loads(args.auto_routine_json) if args.auto_routine_json else None, agent_profile=args.agent_profile or None,
         permissions_file=args.permissions_file or None, approval_ttl_s=args.approval_ttl_s,
         argument_hints=json.loads(args.argument_hints_json), beam_path=json.loads(args.beam_path_json) if args.beam_path_json else None,
-        command_timeout_s=args.command_timeout_s,
+        command_timeout_s=args.command_timeout_s, never=json.loads(args.never_json),
     )
     if args.transport == "streamable-http":
         print(f"Starting {args.name} at http://{args.http_host}:{args.http_port}/mcp for Tango DB {args.tango_host}:{args.tango_port}", flush=True)

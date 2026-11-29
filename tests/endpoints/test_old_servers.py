@@ -235,3 +235,105 @@ def test_a_corrector_is_held_by_what_it_does_not_by_its_class_name(monkeypatch, 
     assert "SomeCorrector_get_info" not in held and not any(n.startswith("Scope_") for n in held)
     with pytest.raises(ValueError, match="unknown device kind"):
         serve(monkeypatch, tmp_path, proxies, needs_approval={"@correctors": ["@high"]})
+
+
+def _launcher():
+    import importlib.util
+    import sys
+
+    from tests.endpoints.test_preconditions import ROOT
+
+    spec = importlib.util.spec_from_file_location("launcher_run_mcp_old_keys", ROOT / "startup_scripts" / "run_mcp.py")
+    run_mcp = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = run_mcp
+    spec.loader.exec_module(run_mcp)
+    return run_mcp
+
+
+# The keys of the GUI's live config of 2026-11-28 that the launcher refused (a copy of its mcp section, abridged).
+OLD_GUI_YAML = """
+tango: {host: tango.example.test, port: 9094}
+mcp:
+  name: Old_MCP
+  transport: streamable-http
+  http_host: 127.0.0.1
+  http_port: 8001
+  data_device_address: asyncroscopy/data/default
+  quiet: true
+  blocked_classes: [DataBase, DServer]
+  blocked_functions:
+    '*': [Init, Kill, RestartServer]
+    DATA: [configure, start_tiled_server]
+    CEOSCorrector: [correct_aberration, measure_c1a1]
+  include_only_functions: []
+  tool_log: ''
+  analysis_url: http://analysis.example.test/mcp
+  endpoint_role: agent
+  trace: outputs/trace/mcp_agent.jsonl
+"""
+
+
+def test_an_old_config_starts_with_its_blocked_functions_never_run_and_its_analysis_url_in_urls(tmp_path, capsys):
+    from asyncroscopy.mcp import mcp_server
+
+    path = tmp_path / "run_mcp_gui.yaml"
+    path.write_text(OLD_GUI_YAML, encoding="utf-8")
+    run_mcp = _launcher()
+    config = run_mcp.load_config(path)
+    warned = capsys.readouterr().err
+    assert "blocked_functions is read as mcp.never" in warned and "analysis_url is read as mcp.urls.analysis" in warned
+    assert config.mcp.never["CEOSCorrector"] == ["correct_aberration", "measure_c1a1"] and config.mcp.needs_approval == {}
+    command = run_mcp.build_command(config)
+    args = mcp_server.parse_args(command[command.index("asyncroscopy.mcp.mcp_server") + 1:])
+    assert json.loads(args.never_json)["DATA"] == ["configure", "start_tiled_server"]
+    assert json.loads(args.urls_json)["analysis"] == "http://analysis.example.test/mcp"
+    path.write_text(OLD_GUI_YAML + "  urls: {analysis: http://other.example.test/mcp}\n", encoding="utf-8")
+    with pytest.raises(Exception, match="disagree"):
+        run_mcp.load_config(path)
+
+
+def test_a_never_command_is_refused_on_the_agent_endpoint_and_not_served_elsewhere(monkeypatch, tmp_path):
+    server, device = old(monkeypatch, tmp_path, never={"Scope": ["set_fov"]})
+    assert server.permissions.entry("Scope_set_fov")["never"] and not server.permissions.entry("Scope_get_fov")["never"]
+
+    async def call():
+        async with Client(server.mcp) as client:
+            return await client.call_tool("Scope_set_fov", {"arg": 3e-8}, raise_on_error=False)
+
+    assert asyncio.run(call()).is_error and device.fov == 2e-8
+    operator, _ = old(monkeypatch, tmp_path, role="operator", never={"Scope": ["set_fov"]})
+    assert "Scope_set_fov" not in operator.registered and "Scope_get_fov" in operator.registered
+    with pytest.raises(ValueError, match="not @high"):
+        old(monkeypatch, tmp_path, never={"Scope": ["@high"]})
+
+
+class StageCtx:
+    """A block context whose get_stage reads ``stage``; it records each call."""
+
+    def __init__(self, stage):
+        self.stage, self.calls = stage, []
+
+    async def call(self, pattern, arguments=None):
+        self.calls.append((pattern, arguments))
+        return list(self.stage) if pattern == "*_get_stage" else None
+
+
+def test_a_workflow_never_sends_nan_and_keeps_an_unknown_tilt_as_null():
+    from asyncroscopy.workflows.blocks import BlockFailed
+    from asyncroscopy.workflows.measure_blocks import _move_to
+    from asyncroscopy.workflows.shipped_blocks import _move_rest, _stage_reading
+
+    nan = float("nan")
+    assert _stage_reading([1e-6, 2e-6, 0.0, nan, 0.0]) == [1e-6, 2e-6, 0.0, None, 0.0]
+    with pytest.raises(BlockFailed, match="x, y or z"):
+        _stage_reading([nan, 0.0, 0.0, 0.0, 0.0])
+    ctx = StageCtx([0.0, 0.0, 1e-7, 12.5, 0.0])  # the stage reads alpha now: that value is used
+    assert asyncio.run(_move_rest(ctx, [1e-7, None, 0.0])) == [1e-7, 12.5, 0.0]
+    ctx = StageCtx([0.0, 0.0, 1e-7, nan, 0.0])  # alpha unknown now too: refused, nothing moved
+    with pytest.raises(BlockFailed, match="alpha, so it was not moved"):
+        asyncio.run(_move_to(ctx, {"x_m": 1e-6, "y_m": 0.0}, None))
+    assert not any(pattern == "*_move_stage" for pattern, _ in ctx.calls)
+    ctx = StageCtx([0.0, 0.0, 1e-7, 3.0, 0.0])
+    out = asyncio.run(_move_to(ctx, {"x_m": 1e-6, "y_m": 0.0}, None))
+    moved = [a for p, a in ctx.calls if p == "*_move_stage"]
+    assert moved == [{"position": [1e-6, 0.0, 1e-7, 3.0, 0.0]}] and json.dumps(out, allow_nan=False)

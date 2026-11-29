@@ -127,7 +127,7 @@ class Permissions:
         return {"acts": t.acts, "risk": t.risk, "description": description.splitlines()[0][:300] if description else "",
                 "needs_approval": device_command and listed_in(self.needs_approval, t.dev_class, t.command, t.acts, t.held_risk,
                                                                 self.server.devices[t.device].kinds() if t.device in self.server.devices else ()),
-                "never": device_command and hard_blocked(t.dev_class, t.command),
+                "never": device_command and self.server.never_runs(t.dev_class, t.command),
                 "fixed": name in always_run or t.stop or t.action_role in STOP_ROLES}
 
     def catalog(self) -> dict[str, dict[str, Any]]:
