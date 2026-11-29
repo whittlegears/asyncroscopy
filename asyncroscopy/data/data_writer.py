@@ -18,6 +18,8 @@ from asyncroscopy.data.integrity import seal
 from asyncroscopy.data.record import acting_role, current_sample, record_fields, sample_of
 
 DEFAULT_ACQUISITION_DIR = "outputs/tiled_acquisitions"
+# The dataset attr that keeps the vendor's metadata XML as it came, so a reader can parse it exactly.
+VENDOR_METADATA_XML = "vendor_metadata_xml"
 
 
 def acquisition_filename(
@@ -268,6 +270,27 @@ def _ledger(device, attrs: dict, sample: dict, key: str, instrument_id: str, dis
                         f"({attrs.get('frame_attrs_error') or 'pass frame_attrs (or scan_frame_attrs) with the save'})")
 
 
+def xml_leaf_paths(root: ET.Element) -> list[tuple[str, str]]:
+    """(path, text) of each element of ``root`` that has text, in document order. The path joins the tags from the
+    root down with '.' ('Metadata.Optics.BeamShift.X'). A tag that occurs more than once among its siblings gets its
+    index there ('Metadata.Detectors.ScanningDetector[2].DetectorName'). The path has a '.', so it never takes the
+    name of a flat key or of an asyncroscopy attr."""
+    found: list[tuple[str, str]] = []
+
+    def walk(elem: ET.Element, path: str) -> None:
+        if elem.text and elem.text.strip():
+            found.append((path, elem.text.strip()))
+        tags = [child.tag for child in elem]
+        seen: dict[str, int] = {}
+        for child in elem:
+            index = seen.get(child.tag, 0)
+            seen[child.tag] = index + 1
+            walk(child, f"{path}.{child.tag}[{index}]" if tags.count(child.tag) > 1 else f"{path}.{child.tag}")
+
+    walk(root, root.tag)
+    return found
+
+
 def save_acquisition_hdf5(path: str | Path, datasets: list[dict], file_attrs: dict | None = None) -> None:
     """Save one acquisition event to one HDF5 file.
     
@@ -296,12 +319,16 @@ def save_acquisition_hdf5(path: str | Path, datasets: list[dict], file_attrs: di
             metadata_xml = getattr(metadata, "metadata_as_xml", None) # typically called as : AdornedImage.metadata.metadata_as_xml
             if metadata_xml:
                 root = ET.fromstring(metadata_xml)
+                # Old keys first and unchanged: the tag, with '_<attr count>' on a repeat. Readers of the older files depend on these suffixes.
                 for elem in root.iter():
                     if elem.text and elem.text.strip():
                         key = elem.tag
                         if key in dset.attrs:
                             key = f"{key}_{len(dset.attrs)}"
                         dset.attrs[key] = elem.text.strip()
+                for key, text in xml_leaf_paths(root):
+                    dset.attrs[key] = text
+                dset.attrs[VENDOR_METADATA_XML] = metadata_xml
             elif isinstance(metadata, dict):
                 for key, value in metadata.items():
                     dset.attrs[key] = value if isinstance(value, (str, int, float, bool, np.number)) else json.dumps(value)
