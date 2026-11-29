@@ -104,6 +104,10 @@ class MCPConfig:
     permissions_file: str = ''
     approval_ttl_s: float = default_approval_ttl_s
     job_limits: dict[str, float] = field(default_factory=dict)
+    # mcp.argument_hints: {"Class.command" or tool-name glob: {"args": [...]}} for commands whose device declares no args.
+    argument_hints: dict[str, dict] = field(default_factory=dict)
+    # mcp.beam_path: {"state_command", "blocked_when"}, checked before each acquisition. None means the packaged defaults.
+    beam_path: dict | None = None
     # http_host 0.0.0.0 on a stack that is not simulated binds 127.0.0.1 unless this is true. The devices' simulated property says which it is.
     allow_remote_bind: bool = False
     # Bearer-token verification by the facility's token service. None means no token check. See docs/Operation/remote_access.md.
@@ -208,6 +212,8 @@ def load_config(path: Path) -> Config:
             permissions_file=str(mcp.get('permissions_file') or ''),
             approval_ttl_s=float(mcp.get('approval_ttl_s') or default_approval_ttl_s),
             job_limits={str(k): float(v) for k, v in (mcp.get('job_limits') or {}).items() if v not in (None, '')},
+            argument_hints=dict(mcp.get('argument_hints') or {}),
+            beam_path=mcp.get('beam_path'),
             allow_remote_bind=mcp.get('allow_remote_bind') is True,
             # A relative public_key_file is read from the project directory. Dev tokens live under outputs/dev_tokens.
             auth=AuthSettings.from_config(mcp.get('auth'), base_dir=PROJECT_DIR),
@@ -314,6 +320,10 @@ def build_command(config: Config) -> list[str]:
         command.extend(['--approval-ttl-s', str(config.mcp.approval_ttl_s)])
     if config.mcp.job_limits:
         command.extend(['--job-limits-json', json.dumps(config.mcp.job_limits)])
+    if config.mcp.argument_hints:
+        command.extend(['--argument-hints-json', json.dumps(config.mcp.argument_hints)])
+    if config.mcp.beam_path is not None:
+        command.extend(['--beam-path-json', json.dumps(config.mcp.beam_path)])
     if config.mcp.allow_remote_bind:
         command.append('--allow-remote-bind')
     if config.mcp.auth is not None:

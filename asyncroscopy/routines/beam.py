@@ -30,18 +30,25 @@ from dataclasses import dataclass
 DEFAULT_MAX_BEAM_CURRENT_AGE_S = 900.0
 
 
-def beam_path_blocked(parameters: dict) -> str | None:
-    """Why no beam can reach a scanning detector, from a microscope's ``get_parameters``, or None.
+# The state-reading keys and values that stop the beam, when the MCP config (mcp.beam_path.blocked_when) or the
+# device gives none. They are AutoScript's words, which the twin also uses: closed column valves stop the beam above
+# the sample, and an inserted screen or beam stopper stops it above the detectors.
+BEAM_PATH_BLOCKS: dict[str, tuple[str, ...]] = {"column_valves": ("closed",), "screen": ("inserted",), "beam_stopper": ("inserted",)}
+# The command whose JSON reply is the state reading, when mcp.beam_path.state_command gives none.
+BEAM_PATH_STATE_COMMAND = "get_parameters"
 
-    Closed column valves stop the beam above the sample, and an inserted fluorescent screen stops it above the
-    scanning detectors: either way every frame is black, and a map would spend hours recording nothing. A backend
-    reports ``column_valves`` ("Opened" or "Closed") and ``screen`` ("Inserted" or "Retracted"); one that reports
-    neither is not judged.
+
+def beam_path_blocked(parameters: dict, blocked_when: dict | None = None) -> str | None:
+    """Why no beam reaches the sample or the detectors, from a state reading such as ``get_parameters``, or None.
+
+    ``blocked_when``: {key of the reading: [values that block]}, compared without case; ``BEAM_PATH_BLOCKS`` when
+    None. With a blocked path every frame is detector noise. A reading without any of the keys is not judged.
     """
-    if str(parameters.get("column_valves", "")).strip().lower() == "closed":
-        return "the column valves are closed, so no beam reaches the sample: open them (set_column_valves 'open')"
-    if str(parameters.get("screen", "")).strip().lower() == "inserted":
-        return "the fluorescent screen is inserted, so no beam reaches the scanning detectors: retract it (set_screen 'retracted')"
+    rules = BEAM_PATH_BLOCKS if blocked_when is None else blocked_when
+    for key, values in rules.items():
+        found = parameters.get(key)
+        if found is not None and str(found).strip().lower() in {str(v).strip().lower() for v in values}:
+            return f"{key.replace('_', ' ')} {str(found).strip()}: no beam reaches the sample or the detectors"
     return None
 # The current a microscope assumes until it has measured one.
 DEFAULT_BEAM_CURRENT_PA = 50.0

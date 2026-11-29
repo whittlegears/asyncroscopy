@@ -53,6 +53,22 @@ mcp:
   # Risk overrides: {"Class.command" or tool-name glob: low|high}.
   safety:
     risk: {}
+  # Accepted values for commands whose device server declares none (an older server with no action_hints). They show
+  # in the tool schema, and a call outside them is refused before the device. A device that declares args keeps its own.
+  argument_hints:
+    # Upstream 06937bd auto_script.py:400-408: only exactly "open" or "close"; any other word prints "Invalid valve
+    # state" on the server console and the call still reports success.
+    AutoScriptMicroscope.set_column_valves: {args: [{name: state, enum: [open, close]}]}
+    # Upstream 06937bd auto_script.py:430-436: these words (lowercased by the server); any other word does nothing.
+    AutoScriptMicroscope.set_screen: {args: [{name: position, enum: [in, insert, inserted, out, retract, retracted]}]}
+  # The agent endpoint refuses an acquisition while the instrument's state reading says no beam reaches the sample:
+  # every frame would be detector noise. Keys and values are AutoScript's get_parameters words.
+  beam_path:
+    state_command: get_parameters
+    blocked_when:
+      column_valves: [Closed]
+      beam_stopper: [Inserted]
+      screen: [Inserted]
   # Bearer tokens from the facility's token service (docs/Operation/remote_access.md). Required before this
   # hardware endpoint binds beyond 127.0.0.1; run_mcp.py refuses to start it otherwise.
   # auth:

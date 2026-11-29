@@ -36,8 +36,8 @@ from asyncroscopy.core.names import CALLER_HEADER, ENVELOPE_VERBS, RUN_HEADER, T
 from asyncroscopy.core.net import bind_host, is_remote_host
 from asyncroscopy.data.data_reader import numpy_to_python
 from asyncroscopy.mcp import endpoint_auth, host_guard, local_docs
-from asyncroscopy.mcp.components import data_tools, discovery, estop, jobs, memory_tools, permissions, reference_tools, skills_tools, trace_tools, turns
-from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk
+from asyncroscopy.mcp.components import data_tools, discovery, estop, jobs, memory_tools, permissions, preconditions, reference_tools, skills_tools, trace_tools, turns
+from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk, with_config_args
 from asyncroscopy.mcp.limits import Limits
 from asyncroscopy.mcp.interceptors import Call, Interceptor, run_call
 from asyncroscopy.safety.permissions import default_approval_ttl_s
@@ -88,6 +88,8 @@ class ServerConfig:
     verbose: bool = True
     auth: Any = None
     agent_profile: str | None = None  # agent profile file whose tool selection endpoint_info reports
+    argument_hints: dict[str, dict] = field(default_factory=dict)  # mcp.argument_hints: args for commands that declare none
+    beam_path: dict = field(default_factory=dict)  # mcp.beam_path, checked (components.preconditions.check_beam_path)
 
     def high_overrides(self) -> dict[str, str]:
         """The mcp.safety.risk patterns that mark commands high: what a job's dry run must record, not pass through."""
@@ -119,6 +121,8 @@ class MCPServer:
         agent_profile: str | None = None,
         permissions_file: str | None = None,
         approval_ttl_s: float = default_approval_ttl_s,
+        argument_hints: dict[str, dict] | None = None,
+        beam_path: dict | None = None,
     ) -> None:
         """
         Args:
@@ -155,6 +159,10 @@ class MCPServer:
                 (``asyncroscopy.safety.permissions``). None: ``$ASYNCROSCOPY_PERMISSIONS_FILE``, else
                 outputs/permissions/permissions.json.
             approval_ttl_s: How long a held call waits for a person, and an approval waits for its call.
+            argument_hints: {"Class.command" or tool-name glob: {"args": [{name, enum, min, max, units}]}}, the args of
+                commands whose device declares none (an older server); shown in the tool schema and checked before the call.
+            beam_path: {"state_command", "blocked_when"}: the agent endpoint refuses an acquisition while the state
+                reading says the beam path is blocked. None: asyncroscopy.routines.beam's defaults.
         """
         if endpoint_role not in ENDPOINT_ROLES:
             raise ValueError(f"endpoint_role must be one of {ENDPOINT_ROLES}, got {endpoint_role!r}")
@@ -170,6 +178,7 @@ class MCPServer:
             permissions_file=str(Path(permissions_file or settings.get().permissions_file).resolve()), approval_ttl_s=float(approval_ttl_s),
             job_limits=limits, trace_follow=list(trace_follow or ([str(Path(trace_path).parent)] if trace_path else [])),
             verbose=verbose, auth=auth, agent_profile=agent_profile or None,
+            argument_hints=dict(argument_hints or {}), beam_path=preconditions.check_beam_path(beam_path),
         )
         # A given database replaces the Tango database lookup. asyncroscopy.testing passes a device list this way.
         self.database = database if database is not None else Database(tango_host, tango_port)
@@ -212,6 +221,7 @@ class MCPServer:
         self.traces = trace_tools.register(self, cfg)
         self.turns = turns.register(self, cfg)
         self.permissions = permissions.register(self, cfg)
+        preconditions.register(self, cfg.beam_path)
         self.components = [self.data, self.skills, self.memory, self.reference, self.discovery, self.estop, self.jobs, self.traces, self.turns, self.permissions]
         self._simulated: bool | None = None
         self.auth = endpoint_auth.attach(self, auth)  # None without mcp.auth
@@ -323,6 +333,8 @@ class MCPServer:
                 continue
             names = [c.cmd_name for c in commands]
             hints, problem = read_hints(dev)
+            if hints is not None:
+                hints = with_config_args(hints, dev_class, prefix, names, self.config.argument_hints)
             if problem:
                 held = "" if self.endpoint_role == "operator" else "; this endpoint offers only its State and Status until it is fixed and the server restarted"
                 self.discovery_warnings.append(f"{prefix}: {problem}{held}")
@@ -758,6 +770,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--data-views-json", default="[]", help="Modules to import first; each registers data kinds with asyncroscopy.data.views.")
     parser.add_argument("--urls-json", default="{}", help='{"operator", "agent_server", "workflow_operator", "tiled", "analysis": URL}: the endpoints endpoint_info reports.')
     parser.add_argument("--job-limits-json", default="{}", help='{"max_duration_s": ..., "max_dose_e_per_a2": ...}: run_job refuses plans over these.')
+    parser.add_argument("--argument-hints-json", default="{}", help='{"Class.command" glob: {"args": [...]}}: args for commands whose device declares none.')
+    parser.add_argument("--beam-path-json", default="", help='{"state_command", "blocked_when"}: what blocks an acquisition; empty: the defaults.')
     parser.add_argument("--allow-remote-bind", action="store_true", help="Bind 0.0.0.0 even when the stack is not simulated; otherwise such a stack binds 127.0.0.1.")
     parser.add_argument("--auth-json", default="", help="The MCP config's auth section (bearer-token verification); empty: none.")
     parser.add_argument("--allowed-hosts-json", default="[]", help="Hosts besides the bind host and this computer that requests may name in Host or Origin.")
@@ -844,6 +858,7 @@ def main(argv: list[str] | None = None) -> int:
         auth=auth, clock_device=args.clock_device or None, trace_follow=json.loads(args.trace_follow_json) or None,
         auto_routine=json.loads(args.auto_routine_json) if args.auto_routine_json else None, agent_profile=args.agent_profile or None,
         permissions_file=args.permissions_file or None, approval_ttl_s=args.approval_ttl_s,
+        argument_hints=json.loads(args.argument_hints_json), beam_path=json.loads(args.beam_path_json) if args.beam_path_json else None,
     )
     if args.transport == "streamable-http":
         print(f"Starting {args.name} at http://{args.http_host}:{args.http_port}/mcp for Tango DB {args.tango_host}:{args.tango_port}", flush=True)

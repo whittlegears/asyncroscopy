@@ -123,6 +123,23 @@ def read_hints(proxy: Any) -> tuple[dict[str, dict] | None, str | None]:
     return {str(c): h for c, h in raw.items() if isinstance(h, dict)}, None
 
 
+def with_config_args(hints: dict[str, dict], dev_class: str, prefix: str, commands, argument_hints: dict[str, dict]) -> dict[str, dict]:
+    """``hints`` with the ``args`` the MCP config gives (``mcp.argument_hints``: {"Class.command" or tool-name glob:
+    {"args": [...]}}) for each of ``commands`` that declares no ``args`` itself, such as a command of an older device
+    server that has no action_hints. What a device declares is never replaced. The first matching pattern wins."""
+    if not argument_hints:
+        return hints
+    out = dict(hints)
+    for command in commands:
+        if (out.get(command) or {}).get("args"):
+            continue
+        for pattern, hint in argument_hints.items():
+            if isinstance(hint, dict) and hint.get("args") and matched_overrides(tool_name(prefix, command), f"{dev_class}.{command}", {pattern: "x"}):
+                out[command] = {**(out.get(command) or {}), "args": list(hint["args"]), "args_source": "config"}
+                break
+    return out
+
+
 def matched_overrides(name: str, key: str, overrides: dict[str, str]) -> list[str]:
     """The levels of the mcp.safety.risk patterns matching a tool name or its "Class.command"."""
     return [level for pattern, level in overrides.items()
@@ -230,7 +247,7 @@ def with_declared_limits(parameters: dict, hint: dict) -> dict:
     (``args``: name, min, max, enum, units). Ranges go in ``minimum`` and ``maximum`` (on an array's items when
     one range holds for every item) and text choices in ``enum``; units, number choices and ranges that differ
     element by element go in the property's description. Only keywords every model provider accepts are used.
-    The device still enforces every limit; this only lets a client see them before it calls."""
+    The device enforces what it declares; the bridge checks only the args the MCP config gives (``argument_problem``)."""
     properties = (parameters or {}).get("properties") or {}
     args = [a for a in (hint or {}).get("args") or [] if isinstance(a, dict)]
     if not properties or not args:
@@ -258,6 +275,30 @@ def with_declared_limits(parameters: dict, hint: dict) -> dict:
             prop["description"] = f"{prop['description'].rstrip('. ')}. {said}" if prop.get("description") else said
         out["properties"][name] = prop
     return out
+
+
+def argument_problem(arguments: dict, hint: dict) -> str | None:
+    """Why ``arguments`` (a tool call's, by parameter name) break the ``args`` of ``hint`` (an ``action_hints`` entry),
+    or None. Checks text choices (``enum``, exact) and ranges (``min``/``max``, one for every element or one per
+    element); a value of another shape is left to the device."""
+    args = [a for a in (hint or {}).get("args") or [] if isinstance(a, dict)]
+    for arg in args:
+        name = _property_for(arg, arguments, len(args))
+        if name is None or arguments[name] is None:
+            continue
+        value, label = arguments[name], arg.get("name") or name
+        choices = arg.get("enum")
+        if isinstance(choices, list) and choices and value not in choices:
+            return f"{label} {value!r} is not one of {', '.join(repr(c) for c in choices)}"
+        values = value if isinstance(value, list) else [value]
+        for i, item in enumerate(values):
+            if not _is_number(item):
+                continue
+            low, high = (_per_element(arg.get(k), len(values))[i] for k in ("min", "max"))
+            if _is_number(low) and item < low or _is_number(high) and item > high:
+                where = f" (element {i})" if isinstance(value, list) else ""
+                return f"{label}{where} {item!r} is outside {low if low is not None else ''}..{high if high is not None else ''}"
+    return None
 
 
 def _property_for(arg: dict, properties: dict, count: int) -> str | None:

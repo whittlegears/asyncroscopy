@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import Tool
 
-from asyncroscopy.mcp.descriptors import read_hints, with_declared_limits
+from asyncroscopy.mcp.descriptors import read_hints, with_config_args, with_declared_limits
 
 if TYPE_CHECKING:
     from asyncroscopy.mcp.mcp_server import MCPServer
@@ -46,7 +46,7 @@ class Limits(Middleware):
         for prefix, device in self.server.devices.items():
             hints, _problem = read_hints(device.proxy) if device.proxy is not None else (None, None)
             if hints is not None:
-                self.hints[prefix] = hints
+                self.hints[prefix] = with_config_args(hints, device.dev_class, prefix, hints.keys() | self.server.tools.get(prefix, {}).keys(), self.server.config.argument_hints)
 
     async def on_list_tools(self, context: MiddlewareContext, call_next: CallNext) -> Any:
         tools = await call_next(context)
