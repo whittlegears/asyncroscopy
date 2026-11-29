@@ -147,6 +147,7 @@ Conventions the rest of the stack relies on:
   The MCP server imports each listed module at start-up and prints `MCP ERROR: mcp.data_views lists ...` for one it cannot import. `tests/analysis/test_views.py` registers a kind the same way.
 - **Start `doc_in` with "JSON" for an object argument** (`doc_in=':param plan: JSON {...}'`). Only then does the MCP server accept an object from the model and normalise it.
 - **Argument names come from the Python signature.** `command` writes `:param load_n:` into `doc_in` for you; with plain `tango.server.command` you must write it yourself, or the agent's argument is called `arg`.
+- **Refuse a request the command cannot serve with a reason from `asyncroscopy.core.names`**: `UNKNOWN_DETECTOR` (no such detector here), `UNSUPPORTED_COMMAND` (this backend cannot run it) or `DEVICE_NOT_CONFIGURED` (a device it needs is not configured), as in `tango.Except.throw_exception(UNKNOWN_DETECTOR, "...", "acquire_spectrum()")`. The MCP server then adds to the error the other tools with the same role (`capabilities://<role>` lists them all). A guard (a lock, a busy state, a range or safety check) must use another reason, so that its refusal never points to a way around it.
 
 ## 2. A job device for long experiments
 

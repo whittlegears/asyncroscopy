@@ -12,6 +12,7 @@ from tango.server import device_property
 
 from asyncroscopy.data.data_writer import DEFAULT_ACQUISITION_DIR, save_acquisition
 from asyncroscopy.instruments.electron_microscope.electron_microscope import ElectronMicroscope
+from asyncroscopy.core.names import UNSUPPORTED_COMMAND
 
 # PyJEM imports -> this block will be removed after testing this on remote pc
 try:
@@ -149,7 +150,7 @@ class JeolMicroscope(ElectronMicroscope):
         """
         if not _PYJEM_AVAILABLE:
             tango.Except.throw_exception(
-                'UnsupportedCommand',
+                UNSUPPORTED_COMMAND,
                 'PyJEM is not installed; cannot acquire on JEOL hardware.',
                 '_acquire_scanned_image()',
             )
@@ -187,31 +188,31 @@ class JeolMicroscope(ElectronMicroscope):
         )
 
     def _acquire_spectrum(self, detector_name: str, exposure_time: float) -> str:
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL spectrum acquisition is not implemented yet.', '_acquire_spectrum()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL spectrum acquisition is not implemented yet.', '_acquire_spectrum()')
 
     def _set_screen_current(self, current):
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL screen current control is not implemented yet.', '_set_screen_current()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL screen current control is not implemented yet.', '_set_screen_current()')
 
     def _get_screen_current(self):
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL screen current readback is not implemented yet.', '_get_screen_current()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL screen current readback is not implemented yet.', '_get_screen_current()')
 
     def _move_stage(self, position):
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL stage motion is not implemented yet.', '_move_stage()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL stage motion is not implemented yet.', '_move_stage()')
 
     def _get_stage(self):
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL stage readback is not implemented yet.', '_get_stage()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL stage readback is not implemented yet.', '_get_stage()')
 
     def _set_fov(self, fov):
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL field-of-view control is not implemented yet.', '_set_fov()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL field-of-view control is not implemented yet.', '_set_fov()')
 
     def _get_fov(self):
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL field-of-view readback is not implemented yet.', '_get_fov()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL field-of-view readback is not implemented yet.', '_get_fov()')
 
     def _auto_focus(self):
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL autofocus is not implemented yet.', '_auto_focus()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL autofocus is not implemented yet.', '_auto_focus()')
 
     def _set_image_shift(self, shift):
-        tango.Except.throw_exception('UnsupportedCommand', 'JEOL image shift control is not implemented yet.', '_set_image_shift()')
+        tango.Except.throw_exception(UNSUPPORTED_COMMAND, 'JEOL image shift control is not implemented yet.', '_set_image_shift()')
 
 
 if __name__ == '__main__':

@@ -185,8 +185,8 @@ def describe_command(device: DeviceInfo, command: str, *, overrides: dict[str, s
     if role == "other" and role_source == "rule":
         role_source = "default"
     marked_high = "high" in matched
-    if role_source == "annotation":  # a declared role says whether the command only observes
-        reads = role in READ_ROLES and not marked_high
+    if role_source == "annotation":  # a declared role says whether the command only observes; a declared or marked high risk acts
+        reads = role in READ_ROLES and not marked_high and declared != "high"
     else:
         reads = policy.is_read_only(device.dev_class, command, overrides) or (device.envelope and command.lower() in JOB_READS)
     if routine is None:

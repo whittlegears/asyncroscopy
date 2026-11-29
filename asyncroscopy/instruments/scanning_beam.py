@@ -42,6 +42,7 @@ from asyncroscopy.instruments.common.stop_latch import StopLatched  # noqa: F401
 from asyncroscopy.instruments.instrument import Instrument
 from asyncroscopy.routines.beam import DEFAULT_BEAM_CURRENT_PA
 from asyncroscopy.utils.commands import action_hints_attribute, command, declared_hints
+from asyncroscopy.core.names import UNSUPPORTED_COMMAND
 
 # Support devices every scanning-beam instrument connects. Each name maps to the device property holding its address.
 BEAM_ADDRESSES = {
@@ -171,7 +172,7 @@ def unsupported_commands(device_class: type) -> list[str]:
 def unsupported(device: object, what: str) -> None:
     """Raise the Tango error a backend gives for a command it does not implement."""
     tango.Except.throw_exception(
-        "UnsupportedCommand",
+        UNSUPPORTED_COMMAND,
         f"{type(device).__name__} does not support {what}.",
         f"{what}()",
     )

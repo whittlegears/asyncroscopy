@@ -41,6 +41,10 @@ class Lumen(Device):
     def read_grating(self) -> str:
         """Return the grating in the beam."""
 
+    @command(dtype_out=float, risk="high", role="setting.read")
+    def read_lamp_hours(self) -> float:
+        """Return the lamp's hours (it switches the lamp on to read them)."""
+
     @tango_command(dtype_in=float)
     def tune(self, value: float) -> None:
         pass
@@ -71,14 +75,15 @@ OLDEST_SERVER = failed((PYTHON_ERROR_REASON, "AttributeError: 'NoneType' object 
 
 
 def devices(server):
-    """prefix -> (class, hints, {command: (func, info)}): one old-style pair and one declared pair, all made up."""
+    """prefix -> (class, hints, {command: (func, info)}[, kinds]): one old-style pair and one declared pair, all made up."""
     return {
         "OldScope": ("OldScope", {}, {"acquire_spectrum": (raises(OLD_SERVER), info(STRING)),
                                       "set_fov": (raises(failed((PYTHON_ERROR_REASON, "ValueError: fov above the maximum"))), info(STRING)),
                                       "move_stage": (raises(failed(("InstrumentHeld", "another run holds the stage"))), info(STRING))}),
         "Loss": ("LossSpectrometer", {}, {"acquire_loss_spectrum": (lambda: "loss.h5", info(VOID))}),
         "Lumen": ("Lumen", published_hints(Lumen), {"capture_trace": (raises(failed(("UnknownDetector", "no grating 'uv' here"))),
-                                                                       info(STRING, Lumen.capture_trace.__tango_command__[1][0][1]))}),
+                                                                       info(STRING, Lumen.capture_trace.__tango_command__[1][0][1])),
+                                                    "read_lamp_hours": (lambda: 1.0, info(VOID))}),
         "Optic": ("Optic", {}, {"set_fov": (lambda arg: "ok", info(STRING)), "move_stage": (lambda arg: "ok", info(STRING))}),
     }
 
@@ -87,14 +92,14 @@ def devices(server):
 def serve(monkeypatch, tmp_path):
     monkeypatch.setattr("asyncroscopy.mcp.mcp_server.Database", lambda host, port: None)
 
-    def make(needs_approval=None):
+    def make(needs_approval=None, extra=None):
         server = MCPServer("cap-test", "localhost", 1, blocked_classes=[], needs_approval=needs_approval or {}, data_device_address="",
                            verbose=False, endpoint_role="agent", permissions_file=str(tmp_path / "permissions.json"))
 
         def find():
             tools = {}
-            for prefix, (dev_class, hints, commands) in devices(server).items():
-                server.add_device(prefix, None, dev_class, hints=hints)
+            for prefix, (dev_class, hints, commands, *kinds) in {**devices(server), **(extra or {})}.items():
+                server.add_device(prefix, None, dev_class, hints=hints, **(kinds[0] if kinds else {}))
                 tools[prefix] = commands
             return tools
 
@@ -220,3 +225,52 @@ def test_the_declared_role_wins_and_inferred_entries_say_so(serve):
     assert [a["name"] for a in tools["Lumen_capture_trace"]["args"]] == ["grating"]
     for name in ("OldScope_acquire_spectrum", "Loss_acquire_loss_spectrum"):
         assert tools[name]["source"] == capabilities.INFERRED == "inferred by the bridge, not published by the device"
+
+
+def test_a_declared_or_overridden_high_risk_read_acts(serve):
+    assert published_hints(Lumen)["read_lamp_hours"]["effect"] == "act"
+    tool = serve().descriptors["Lumen_read_lamp_hours"]
+    assert tool.action_role == "setting.read" and tool.acts
+
+
+# Two instruments on one endpoint: a TEM column and an AFM head (both main instruments), and the TEM's stage device.
+UNSUPPORTED = failed(("UnsupportedCommand", "this backend cannot move the stage"))
+TWO_INSTRUMENTS = {
+    "Tem": ("TemColumn", {}, {"move_stage": (raises(UNSUPPORTED), info(STRING)), "get_stage": (raises(UNSUPPORTED), info(VOID))}, {"stem": True}),
+    "TemStage": ("TemStage", {}, {"move_stage": (lambda arg: "ok", info(STRING))}),
+    "Afm": ("AfmHead", {}, {"move_stage": (lambda arg: "ok", info(STRING)), "get_stage": (lambda: "[0, 0]", info(VOID))}, {"probe": True}),
+}
+
+
+def test_an_acting_refusal_names_only_its_own_instrument_and_a_read_names_any(serve):
+    server = serve(extra=TWO_INSTRUMENTS)
+    arg = next(iter(server.registered["Tem_move_stage"].parameters["properties"]))
+    moved = text(call(server, "Tem_move_stage", {arg: "[0, 0]"}))
+    assert "TemStage_move_stage (TemStage)" in moved and "Afm_" not in moved
+    assert "Afm_get_stage (Afm)" in text(call(server, "Tem_get_stage"))
+
+
+def test_job_roles_and_the_catch_all_get_no_names(serve):
+    import dataclasses
+
+    server = serve()
+    tool = server.descriptors["OldScope_acquire_spectrum"]
+    for role in [capabilities.UNPLACED_ROLE] + [r for r in capabilities.NO_ALTERNATIVES if r.startswith("job.")]:
+        assert capabilities.Capabilities.alternatives_text(server.capabilities, dataclasses.replace(tool, action_role=role)) == ""
+
+
+def test_an_older_servers_python_error_names_them_only_as_a_maybe(serve):
+    oldest = {"Ancient": ("Ancient", {}, {"acquire_spectrum": (raises(OLDEST_SERVER), info(STRING))})}
+    server = serve(extra=oldest)
+    arg = next(iter(server.registered["Ancient_acquire_spectrum"].parameters["properties"]))
+    assert "\nIf this is not the tool you meant: other acquire.spectrum tools here: Loss_acquire_loss_spectrum (Loss)" in text(
+        call(server, "Ancient_acquire_spectrum", {arg: "eels"}))
+
+
+def test_the_names_come_before_the_repeat_warning(serve):
+    server = serve()
+    arg = next(iter(server.registered["OldScope_acquire_spectrum"].parameters["properties"]))
+    call(server, "OldScope_acquire_spectrum", {arg: "eels"})
+    message = text(call(server, "OldScope_acquire_spectrum", {arg: "eels"}))
+    assert "Configured detector devices" in message
+    assert message.index("Other acquire.spectrum tools here") < message.index("This call has failed 2 times in a row")

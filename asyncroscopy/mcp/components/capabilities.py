@@ -2,6 +2,9 @@
 
 - A device tool that fails because it cannot serve the request (``wrong_tool``) names, in its error, the
   other tools here with the same role: "Other acquire.spectrum tools here: EELS_acquire_eels_spectrum (EELS)".
+  A tool that acts names only tools of the same instrument (``related``); one that only observes names any.
+  An older server's Python error may also be a lost connection, so its names come as a maybe ("If this is not the
+  tool you meant: ..."). Job roles and the rules' catch-all role get no names.
   Guards get no names: a held call or a person's pause refuses before the call (``before_call``, raised unchanged),
   the permission gate and the job limits answer with a reply, schema ranges refuse before the tool runs, and a
   device error with another reason (a lock, a busy state, a range check) is not in the set.
@@ -33,6 +36,9 @@ MAX_ALTERNATIVES = 5  # a refusal names at most this many tools; the role's reso
 SCHEME = "capabilities"
 LISTING_URI = f"{SCHEME}://roles"
 UNPLACED_ROLE = "other"  # the rules' role for a tool they do not place; its tools have nothing in common
+# Roles whose tools are not stand-ins for each other: the catch-all, and the job steps (each is bound to its job device).
+NO_ALTERNATIVES = frozenset({UNPLACED_ROLE} | {r for r in ROLES if r.startswith("job.")})
+SURE, MAYBE = "sure", "maybe"  # how sure wrong_tool is that another tool is meant
 # Where an entry's role came from: the device's own action_hints, the bridge's rules (an older device publishes none),
 # or the bridge itself (its native tools).
 PUBLISHED = "published by the device"
@@ -40,18 +46,19 @@ INFERRED = "inferred by the bridge, not published by the device"
 BRIDGE_TOOL = "a tool of the bridge itself"
 
 
-def wrong_tool(exc: Exception | None) -> bool:
-    """Whether ``exc`` is a device error that says this command cannot serve the request: a reason in
-    ``WRONG_TOOL_REASONS``, or (an older server) a Python error in ``WRONG_TOOL_PYTHON_ERRORS``."""
+def wrong_tool(exc: Exception | None) -> str | None:
+    """SURE when ``exc`` is a device error whose reason says this command cannot serve the request
+    (``WRONG_TOOL_REASONS``), MAYBE for an older server's Python error in ``WRONG_TOOL_PYTHON_ERRORS``, else None."""
     import tango
 
     if not isinstance(exc, tango.DevFailed):
-        return False
-    for error in exc.args:
-        reason, desc = getattr(error, "reason", None), str(getattr(error, "desc", ""))
-        if reason in WRONG_TOOL_REASONS or (reason == PYTHON_ERROR_REASON and desc.split(":", 1)[0].strip() in WRONG_TOOL_PYTHON_ERRORS):
-            return True
-    return False
+        return None
+    errors = [(getattr(e, "reason", None), str(getattr(e, "desc", ""))) for e in exc.args]
+    if any(reason in WRONG_TOOL_REASONS for reason, _desc in errors):
+        return SURE
+    if any(reason == PYTHON_ERROR_REASON and desc.split(":", 1)[0].strip() in WRONG_TOOL_PYTHON_ERRORS for reason, desc in errors):
+        return MAYBE
+    return None
 
 
 class Capabilities:
@@ -65,17 +72,28 @@ class Capabilities:
         """The tools the current caller may run, as find_tools lists them."""
         return self.server.discovery.call_tool_reaches()
 
-    def same_role(self, tool: ToolDescriptor) -> list[ToolDescriptor]:
-        descriptors = self.server.descriptors
-        return [descriptors[n] for n in self.reachable() if n != tool.name and descriptors[n].action_role == tool.action_role]
+    def related(self, a: str | None, b: str | None) -> bool:
+        """Whether devices ``a`` and ``b`` (tool prefixes) belong to one instrument: the same device, or not two main
+        instruments (each a STEM or a probe instrument). A detector, stage or other support device goes with any."""
+        if a == b:
+            return True
+        main = [d is not None and (d.stem or d.probe) for d in (self.server.devices.get(a or ""), self.server.devices.get(b or ""))]
+        return not all(main)
 
-    def alternatives_text(self, tool: ToolDescriptor) -> str:
-        others = self.same_role(tool) if tool.action_role != UNPLACED_ROLE else []
+    def same_role(self, tool: ToolDescriptor) -> list[ToolDescriptor]:
+        """The other tools the caller may run with ``tool``'s role; for a tool that acts, only on the same instrument."""
+        descriptors = self.server.descriptors
+        return [descriptors[n] for n in self.reachable() if n != tool.name and descriptors[n].action_role == tool.action_role
+                and (not tool.acts or self.related(tool.device, descriptors[n].device))]
+
+    def alternatives_text(self, tool: ToolDescriptor, maybe: bool = False) -> str:
+        others = self.same_role(tool) if tool.action_role not in NO_ALTERNATIVES else []
         if not others:
             return ""
         names = ", ".join(t.name + (f" ({t.device})" if t.device else "") for t in others[:MAX_ALTERNATIVES])
         more = f"; {len(others) - MAX_ALTERNATIVES} more in {SCHEME}://{tool.action_role}" if len(others) > MAX_ALTERNATIVES else ""
-        return f"Other {tool.action_role} tools here: {names}{more}"
+        listed = f"{tool.action_role} tools here: {names}{more}"
+        return f"If this is not the tool you meant: other {listed}" if maybe else f"Other {listed}"
 
     def catalog(self, role: str) -> dict[str, Any]:
         """The ``capabilities://<role>`` document: each tool with ``role`` that the caller may run."""
@@ -91,9 +109,10 @@ class Capabilities:
                 continue
             device = self.server.devices.get(tool.device or "")
             published = device.hints.get(tool.command or "", {}) if device is not None else {}
+            # The effect is always the bridge's: a risk override or a declared high risk makes a read act.
+            source = BRIDGE_TOOL if tool.native else PUBLISHED if tool.role_source == "annotation" and published.get("role") else INFERRED
             tools.append({"tool": name, "device": tool.device, "purpose": published.get("doc") or action["purpose"],
-                          "effect": published.get("effect") or action["effect"], "risk": action["risk"], "args": action["args"],
-                          "source": BRIDGE_TOOL if tool.native else PUBLISHED if published.get("role") else INFERRED})
+                          "effect": action["effect"], "risk": action["risk"], "args": action["args"], "source": source})
         return {"role": role, "description": ROLES[role], "tools": tools}
 
     def listing(self) -> dict[str, Any]:
@@ -130,12 +149,14 @@ class Alternatives(Interceptor):
         self.owner = owner
 
     def on_error(self, call: Call, exc: Exception) -> Exception | None:
-        if not wrong_tool(call.error):
-            return None
-        tail = self.owner.alternatives_text(call.tool)
+        kind = wrong_tool(call.error)
+        tail = self.owner.alternatives_text(call.tool, maybe=kind == MAYBE) if kind else ""
         if not tail:
             return None
-        return RuntimeError(f"{describe_error(exc) if exc is call.error else exc}\n{tail}")
+        # The names go right after the device's error, before what the trace adds (such as "do not call it again").
+        head, text = describe_error(call.error), describe_error(exc) if exc is call.error else str(exc)
+        base, rest = (head, text[len(head):]) if text.startswith(head) else (text, "")
+        return RuntimeError(f"{base}\n{tail}{rest}")
 
 
 def register(server: MCPServer, cfg: ServerConfig) -> Capabilities:
