@@ -18,7 +18,8 @@ from typing import NamedTuple
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
 
 from .blocks import Block, BlockContext, BlockFailed, register_block
-from .shipped_blocks import DEFAULT_MAX_SHIFT_M, EXPOSE_INPUTS, SIGNAL_TOOLS, _blank_kept_beam, _expose, _numbers, _put_back
+from .shipped_blocks import (DEFAULT_MAX_SHIFT_M, EXPOSE_INPUTS, IF_FAILED_INPUT, SIGNAL_TOOLS, _blank_kept_beam, _expose, _numbers,
+                             _put_back, _saying)
 
 # How far from where it should be, as a share of the field of view, the live check looks for a tile's overlap.
 # UNVERIFIED: the match replies of the 2026-11-28 Spectra 300 run were not recorded. Its exported tiles, matched again
@@ -272,7 +273,7 @@ async def _survey_tiles(ctx: BlockContext, args: dict, previous: dict | None) ->
                 index += 1
         finally:
             # Put the image shift back after every visit, however it ended, and never leave the beam on past it.
-            await _blank_kept_beam(ctx, args)
+            await _blank_kept_beam(ctx, args, cleanup=True)
             await _put_back(ctx, "*_set_image_shift", {"shift": home_shift})
     except BaseException:  # on any failure or stop, put back the field of view
         if home_fov:
@@ -389,6 +390,10 @@ register_block(Block(
 
 
 async def _return_home(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
+    return await _saying(args, _go_home(ctx, args))
+
+
+async def _go_home(ctx: BlockContext, args: dict) -> dict:
     if args.get("fov_m"):
         await ctx.call("*_set_fov", {"fov": float(args["fov_m"])})
     shift = _numbers(args["shift_m"], 2, "shift_m")[:2]
@@ -407,7 +412,8 @@ register_block(Block(
             "stage_rest": {"type": "list", "doc": "[z, alpha, beta]."},
             "shift_m": {"type": "list", "doc": "The image shift at the start (plan_survey's start_shift_m)."},
             "fov_m": {"type": "number", "default": None, "doc": "The field of view to put back (plan_survey's start_fov_m)."},
-            "move_stage": {"type": "any", "default": True, "doc": "Falsy: the stage is left alone (plan_survey's moves_stage)."}},
+            "move_stage": {"type": "any", "default": True, "doc": "Falsy: the stage is left alone (plan_survey's moves_stage)."},
+            "if_failed": IF_FAILED_INPUT},
     outputs={"xy_m": "list", "shift_m": "list"},
     tools=("*_move_stage", "*_set_image_shift", "*_set_fov"),
     acts=True,

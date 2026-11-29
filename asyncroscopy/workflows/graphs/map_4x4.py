@@ -60,6 +60,7 @@ def build(use: Steps) -> StateGraph:
         shift_m="{plan.start_shift_m}",
         fov_m="{plan.start_fov_m}",
         move_stage="{plan.moves_stage}",
+        if_failed="The stitched map is in Tiled; its file was not written.",
     ))
     graph.add_node("save", use.block("save_map", maps=["{stitch.map}"]))
 

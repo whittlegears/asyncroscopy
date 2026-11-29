@@ -16,9 +16,9 @@ import tifffile
 from asyncroscopy import settings
 from asyncroscopy.core.map_analysis import AnalysisFailed, stitch_map
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
-from asyncroscopy.routines.beam import BEAM_PATH_KEYS, beam_path_blocked
+from asyncroscopy.routines.beam import BEAM_PATH, beam_path_blocked, beam_path_open
 
-from .blocks import Block, BlockContext, BlockFailed, register_block
+from .blocks import Block, BlockContext, BlockFailed, Stopped, register_block
 
 MAX_TILES = 2000
 MOVES = ("image_shift", "stage")  # the two ways to reach a tile
@@ -29,8 +29,12 @@ DEFAULT_MAX_SHIFT_M = 1.0e-6  # per axis, same as scanning_beam.DEFAULT_MAX_IMAG
 # A tile over vacuum or a hole in the film is as dark on HAADF, so the std alone never stops a map (_check_signal).
 DARK_MARGIN = 3.0
 NO_SIGNAL_NOTE = "no signal (vacuum or no sample?)"
+NOTED_TILES = 10  # the dark tiles a run record lists one by one; the rest are only counted
 FROM_SETTING = "setting"  # the dark_std value that means: the stack's ASYNCROSCOPY_DARK_STD
+OPEN_PATH = "open"  # _beam_path's answer when the instrument reports every reading of the beam path open
 STD_IN_TEXT = re.compile(r"\bstd (-?\d+(?:\.\d*)?(?:e[+-]?\d+)?)")  # view_data's text: "... mean 423.2, std 4.143, ..."
+IMAGE_GROUP = "image"  # where data_writer puts a scanned image's detectors: image/<detector>
+LISTED = re.compile(rf"^{IMAGE_GROUP}/([^/:]+): \(", re.MULTILINE)  # view_data's listing of that group: "image/HAADF: (512, 512) uint16"
 # The largest side of a stitched map saved as a file. The finest pyramid level under it is saved: 8192 px a side is
 # 256 MB at float32, which a desktop viewer opens. The whole map stays in Tiled.
 MAX_SAVED_SIDE = 8192
@@ -131,101 +135,90 @@ async def _put_back(ctx: BlockContext, pattern: str, arguments: dict) -> None:
 def _dark_stds(args: dict) -> dict[str, float]:
     """The dark-frame std in effect for each detector of the image, {detector: std}; empty: no check.
 
-    dark_std is "setting" (the stack's ASYNCROSCOPY_DARK_STD), null or a negative number (no check), or
-    {detector: std}, where a null or negative std turns the check off for that detector.
+    dark_std is "setting" (the stack's ASYNCROSCOPY_DARK_STD), null (no check) or {detector: std}.
     """
     given = args.get("dark_std", FROM_SETTING)
     if given == FROM_SETTING:
         given = settings.get().dark_std
-    if given is None or (isinstance(given, (int, float)) and not isinstance(given, bool) and given < 0):
+    if given is None:
         return {}
-    if not isinstance(given, dict):
-        raise BlockFailed(f'dark_std must be per detector, such as {{"haadf": 4.2}}, or null for no check, not {str(given)[:200]}')
+    try:
+        stds = settings.per_detector(given, "dark_std")
+    except ValueError as exc:
+        raise BlockFailed(str(exc)) from exc
     wanted = {str(d).lower() for d in args["detectors"]}
-    stds = {}
-    for detector, std in given.items():
-        if std is None or (isinstance(std, (int, float)) and not isinstance(std, bool) and std < 0):
-            continue
-        if isinstance(std, bool) or not isinstance(std, (int, float)) or not math.isfinite(std) or std == 0:
-            raise BlockFailed(f"the dark-frame std of {detector} must be a number above 0 (or null or negative for no check), not {std!r}")
-        if str(detector).lower() in wanted:
-            stds[str(detector)] = float(std)
-    return stds
+    return {detector: std for detector, std in stds.items() if detector.lower() in wanted}
 
 
-async def _pixel_std(ctx: BlockContext, key: str, detector: str, signal: dict, alone: bool) -> float:
-    """The pixel std of one detector's image in an acquisition, from view_data's text.
-
-    Devices store a detector as image/<name> in either case, so both are tried and the one found is kept in
-    ``signal``. An acquisition of one detector may hold it as its only image.
-    """
-    known = signal.setdefault("dataset", {})
-    tries = [known[detector]] if detector in known else [*dict.fromkeys(f"image/{n}" for n in (detector, detector.upper(), detector.lower())),
-                                                        *([""] if alone else [])]
-    for dataset in tries:
-        try:
-            text = str(await ctx.call("view_data", {"key": key, "format": "text", **({"dataset": dataset} if dataset else {})}))
-        except BlockFailed as exc:
-            if "has no dataset" in str(exc):
-                continue
-            raise
-        found = STD_IN_TEXT.search(text)
-        if not found:
-            raise BlockFailed(f"view_data gave no pixel std for {detector} of {key}, so its signal cannot be checked: {text[:200]}")
-        known[detector] = dataset
-        return float(found.group(1))
-    raise BlockFailed(f"{key} holds no image of detector {detector} (looked for {', '.join(t or 'its only image' for t in tries)}), "
-                      "so its signal cannot be checked; give dark_std for the detectors the map takes")
+async def _datasets(ctx: BlockContext, key: str, stds: dict, signal: dict) -> dict[str, str]:
+    """The dataset of each detector of ``stds``, by the names view_data lists in the image group. Read once a run."""
+    if "dataset" not in signal:
+        text = str(await ctx.call("view_data", {"key": key, "format": "text", "dataset": IMAGE_GROUP}))
+        stored = {name.lower(): name for name in LISTED.findall(text)}
+        missing = [d for d in stds if d.lower() not in stored]
+        if missing:
+            raise BlockFailed(f"{key} has no image of {', '.join(missing)} in {IMAGE_GROUP}/ (it has {sorted(stored.values())}), so the "
+                              "signal cannot be checked; give dark_std for the detectors the map takes")
+        signal["dataset"] = {d: f"{IMAGE_GROUP}/{stored[d.lower()]}" for d in stds}
+    return signal["dataset"]
 
 
-async def _beam_path(ctx: BlockContext) -> tuple[str | None, bool]:
-    """(why the beam cannot reach the detector or None, whether the instrument said). The microscope's readings come from
-    the get_parameters of the device that takes the scanned image; a device without them cannot say."""
+async def _pixel_std(ctx: BlockContext, key: str, dataset: str) -> float:
+    text = str(await ctx.call("view_data", {"key": key, "format": "text", "dataset": dataset}))
+    found = STD_IN_TEXT.search(text)
+    if not found:
+        raise BlockFailed(f"view_data gave no pixel std for {dataset} of {key}, so its signal cannot be checked: {text[:200]}")
+    return float(found.group(1))
+
+
+async def _beam_path(ctx: BlockContext) -> str | None:
+    """Why the beam cannot get to the detector, OPEN_PATH, or None when the instrument does not say. The readings are
+    the get_parameters of the device that takes the scanned image."""
     acquire = await ctx.resolve("*_acquire_scanned_image")
     tool = acquire.removesuffix("acquire_scanned_image") + "get_parameters"
     if tool not in await ctx.tool_names():
-        return None, False
+        return None
     readings = await ctx.call(tool)
-    if not isinstance(readings, dict) or not any(name in readings for name in BEAM_PATH_KEYS):
-        return None, False
-    return beam_path_blocked(readings), True
+    if not isinstance(readings, dict):
+        return None
+    return beam_path_blocked(readings) or (OPEN_PATH if beam_path_open(readings) else None)
 
 
 async def _check_signal(ctx: BlockContext, args: dict, key: str, index: int, signal: dict) -> None:
-    """Check that an image has signal: its pixel std is at least DARK_MARGIN dark-frame stds (dark_std).
+    """Check that an image has signal: on at least one detector its pixel std is DARK_MARGIN dark-frame stds or more.
 
-    An image with no signal stops the map only when the beam cannot get to the detector. A tile over vacuum or a hole
-    in the film is as dark on HAADF, so when the instrument reports an open beam path the tile is noted in ``signal``
-    and the map goes on. When it cannot say, the map stops after dark_in_a_row dark images in a row. ``signal`` keeps
-    the stds in effect, the dark images and the count, and goes in the block's output.
+    A dark image stops the map when the instrument reports the beam path blocked. A tile over vacuum or a hole in the
+    film is as dark on HAADF, so when it reports every reading of the path open the tile is noted and the map goes
+    on. When it does not, the map stops after dark_in_a_row dark images in a row. The path is read once for each run
+    of dark images. ``signal`` keeps the stds in effect, the datasets, the count and the first dark tiles.
     """
     stds = _dark_stds(args)
     signal["dark_std"] = stds
     if not stds:
         return
-    signal["seen"] = int(signal.get("seen", 0)) + 1
-    dark = None
-    for detector, floor in stds.items():
-        std = await _pixel_std(ctx, key, detector, signal, alone=len(args["detectors"]) == 1)
-        if std < DARK_MARGIN * floor:
-            dark = (detector, std, floor)
-            break
-    if dark is None:
+    datasets = await _datasets(ctx, key, stds, signal)
+    read = {d: await _pixel_std(ctx, key, datasets[d]) for d in stds}
+    if any(read[d] >= DARK_MARGIN * stds[d] for d in stds):
         signal["in_a_row"] = 0
         return
-    detector, std, floor = dark
     signal["in_a_row"] = in_a_row = int(signal.get("in_a_row", 0)) + 1
-    what = (f"tile {index} ({key}): its {detector} pixel std is {std:.4g}, under {DARK_MARGIN:g} times the dark-frame std {floor:.4g}"
-            + (", and every pixel has the same value (no signal, or the detector is saturated)" if std == 0 else ""))
-    blocked, said = await _beam_path(ctx)
-    if blocked:
-        raise BlockFailed(f"no signal at {what}: {blocked}. The map stopped here; resume the run when the beam gets to the detector.")
-    limit = int(args.get("dark_in_a_row") or 0) or max(2, signal["seen"])
-    if not said and in_a_row >= limit:
-        raise BlockFailed(f"no signal at {what}, and the last {in_a_row} images had none. The instrument does not report its column "
-                          "valves or screen, so the map stops: look at the beam path, then resume the run. To map over vacuum or "
-                          "holes in the film, start the map again with a larger dark_in_a_row, or with dark_std null.")
-    signal.setdefault("no_signal", []).append({"tile": index, "key": key, "detector": detector, "std": std, "note": NO_SIGNAL_NOTE})
+    what = (f"tile {index} ({key}): its pixel std is " + ", ".join(f"{read[d]:.4g} on {d}" for d in stds)
+            + f", under {DARK_MARGIN:g} times the dark frame (" + ", ".join(f"{stds[d]:.4g}" for d in stds) + ")"
+            + ("; a std of 0 is one value in every pixel: no signal, or a saturated detector" if 0 in read.values() else ""))
+    if in_a_row == 1:
+        signal["path"] = await _beam_path(ctx)
+    path = signal.get("path")
+    if path not in (OPEN_PATH, None):
+        raise BlockFailed(f"no signal at {what}: {path}. The map stopped here; resume the run when the beam gets to the detector.")
+    if path is None and in_a_row >= int(args["dark_in_a_row"]):
+        raise BlockFailed(f"no signal at {what}, and the last {in_a_row} images had none. The instrument does not report every "
+                          f"reading of the beam path ({', '.join(BEAM_PATH)}), so the map stops: look at the beam path, then "
+                          "resume the run. To map over vacuum or holes in the film, start the map again with a larger "
+                          "dark_in_a_row, or with dark_std null.")
+    signal["no_signal"] = int(signal.get("no_signal", 0)) + 1
+    noted = signal.setdefault("no_signal_tiles", [])
+    if len(noted) < NOTED_TILES:
+        noted.append({"tile": index, "key": key, "std": read, "note": NO_SIGNAL_NOTE})
 
 
 async def _expose(ctx: BlockContext, args: dict, index: int, signal: dict) -> str:
@@ -246,7 +239,7 @@ async def _expose(ctx: BlockContext, args: dict, index: int, signal: dict) -> st
     except BaseException as exc:
         failure = exc
     # Blank the beam after a failure always, else when asked. If blanking fails, the error still says why the tile
-    # failed or which image was taken. With blank_between_images off, the tile block blanks it (_blank_after).
+    # failed or which image was taken. With blank_between_images off, the tile block blanks it (_blank_kept_beam).
     if failure is not None or args.get("blank_between_images", True):
         try:
             await ctx.call_always("*_blank_beam")
@@ -268,11 +261,12 @@ async def _expose(ctx: BlockContext, args: dict, index: int, signal: dict) -> st
 SIGNAL_TOOLS = ("view_data", "*_get_parameters")
 
 
-async def _blank_kept_beam(ctx: BlockContext, args: dict) -> None:
+async def _blank_kept_beam(ctx: BlockContext, args: dict, cleanup: bool = False) -> None:
     """With blank_between_images off, blank the beam before a stage move and when a tile block's visit ends, so it is
-    never left on through a move, a stitch or a save. It does not raise, so it never hides why a visit failed."""
+    never left on through a move, a stitch or a save. A failed blank raises, so nothing moves with the beam on;
+    on the ``cleanup`` path it is only noted, so it never hides why a visit failed."""
     if not args.get("blank_between_images", True):
-        await _put_back(ctx, "*_blank_beam", {})
+        await (_put_back(ctx, "*_blank_beam", {}) if cleanup else ctx.call("*_blank_beam"))
 
 
 # The inputs of every block that takes images with _expose.
@@ -283,12 +277,12 @@ EXPOSE_INPUTS = {
                                     "move and when the tiles end or fail."},
     "dark_std": {"type": "any", "default": FROM_SETTING,
                  "doc": f'Pixel std of a dark frame (no beam) per detector, in its counts: {{"haadf": 4.2}}, measured at one gain and '
-                        f"dwell, so measure it again when they change. A tile under {DARK_MARGIN:g} times it has no signal: the map "
-                        f"stops when the instrument reports the beam path blocked, else notes the tile and goes on. \"{FROM_SETTING}\": the "
-                        "stack's ASYNCROSCOPY_DARK_STD. null or negative: no check."},
-    "dark_in_a_row": {"type": "integer", "default": 0, "min": 0,
-                      "doc": "On an instrument that does not report its column valves or screen: stop after this many images in a row "
-                             "with no signal. 0: when every image so far has none, from the second."},
+                        f"dwell, so measure it again when they change. A tile under {DARK_MARGIN:g} times it on every detector has no "
+                        "signal: the map stops when the instrument reports the beam path blocked, else notes the tile and goes on. "
+                        f"\"{FROM_SETTING}\": the stack's ASYNCROSCOPY_DARK_STD. null: no check."},
+    "dark_in_a_row": {"type": "integer", "default": 3, "min": 1,
+                      "doc": "On an instrument that does not report every reading of its beam path: stop after this many images in a "
+                             "row with no signal."},
 }
 
 
@@ -327,7 +321,7 @@ async def _acquire_tile(ctx: BlockContext, args: dict, previous: dict | None) ->
         if index == len(tiles) - 1:
             await _blank_kept_beam(ctx, args)
     except BaseException:  # on any failure or stop, put back the field of view and the stage
-        await _blank_kept_beam(ctx, args)
+        await _blank_kept_beam(ctx, args, cleanup=True)
         if not by_shift and args.get("origin_xy_m"):
             # A resumed run moves to this tile again, so going back loses nothing.
             home_xy = _numbers(args["origin_xy_m"], 2, "origin_xy_m (plan_grid's start_xy_m)")[:2]
@@ -383,7 +377,26 @@ register_block(Block(
 ))
 
 
+async def _saying(args: dict, step) -> dict:
+    """Run a home step; when it fails, add its if_failed text to the error, so the run record says what did not happen
+    after it (the map file that is written after home)."""
+    try:
+        return await step
+    except BlockFailed as exc:
+        if not args.get("if_failed"):
+            raise
+        raise BlockFailed(f"{exc}. {args['if_failed']}") from exc
+
+
+# The input of the blocks that put the instrument back, for the workflow to say what comes after them.
+IF_FAILED_INPUT = {"type": "string", "default": "", "doc": "Added to the error when this step fails: what the run then did not do."}
+
+
 async def _return_start(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
+    return await _saying(args, _go_start(ctx, args, previous))
+
+
+async def _go_start(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
     if args.get("fov_m"):
         await ctx.call("*_set_fov", {"fov": float(args["fov_m"])})
     if _move_by(args) == "image_shift":
@@ -402,7 +415,8 @@ register_block(Block(
             "stage_rest": {"type": "list", "doc": "[z, alpha, beta]."},
             "move_by": {"type": "string", "default": "stage", "doc": "image_shift or stage: what the tile loop moved."},
             "shift_m": {"type": "list", "default": None, "doc": "With image_shift: the image shift at the start (plan_grid's start_shift_m)."},
-            "fov_m": {"type": "number", "default": None, "doc": "The field of view to put back (plan_grid's start_fov_m); left out: it stays as the tiles had it."}},
+            "fov_m": {"type": "number", "default": None, "doc": "The field of view to put back (plan_grid's start_fov_m); left out: it stays as the tiles had it."},
+            "if_failed": IF_FAILED_INPUT},
     outputs={"xy_m": "list", "shift_m": "list"},
     tools=("*_move_stage", "*_set_image_shift", "*_set_fov"),
     acts=True,
@@ -482,7 +496,8 @@ async def _save_map(ctx: BlockContext, args: dict, previous: dict | None) -> dic
     for key in [m for m in args["maps"] if m]:
         try:
             files.append(await _save_one_map(ctx, str(key), int(args["max_side"])))
-        except (BlockFailed, OSError, ValueError, KeyError, TypeError) as exc:  # the map is in Tiled: a failed copy is a note
+        # The map is in Tiled, so a copy that fails, or is stopped or out of budget, is a note: the map run still ends done.
+        except (BlockFailed, Stopped, OSError, ValueError, KeyError, TypeError) as exc:
             notes.append(f"{key} was not saved as a file: {str(exc)[:300]}")
     return {"files": files, "note": "; ".join(notes)}
 

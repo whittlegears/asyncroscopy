@@ -74,6 +74,7 @@ def build(use: Steps) -> StateGraph:
         move_by="{inputs.move_by}",
         shift_m="{plan.start_shift_m}",
         fov_m="{plan.start_fov_m}",
+        if_failed="The tiles are in Tiled; the map was not stitched or written as a file.",
     ))
     graph.add_node("run", use.block(
         "collect_run",

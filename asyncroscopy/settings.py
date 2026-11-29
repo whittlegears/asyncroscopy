@@ -45,19 +45,24 @@ def _number(env: Mapping[str, str], name: str, default, kind):
     return value
 
 
+def per_detector(value, what: str) -> dict[str, float]:
+    """``value`` as {detector name: a finite number above 0}. Raises ValueError naming ``what``."""
+    if not isinstance(value, dict) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
+                                              for v in value.values()):
+        raise ValueError(f'{what} must map a detector name to a number above 0, such as {{"haadf": 4.2}}, not {str(value)[:200]}')
+    return {str(k): float(v) for k, v in value.items()}
+
+
 def _per_detector(env: Mapping[str, str], name: str) -> dict[str, float] | None:
-    """``env[name]`` as a JSON object of detector name -> a finite number above 0; missing or blank is None."""
+    """``env[name]`` as a JSON object for ``per_detector``; missing or blank is None."""
     text = env.get(name, "")
     if not text.strip():
         return None
     try:
         value = json.loads(text)
     except ValueError:
-        value = None
-    if not isinstance(value, dict) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
-                                              for v in value.values()):
-        raise ValueError(f'{name} must be a JSON object of detector name to a number above 0, such as {{"haadf": 4.2}}, got {text!r}')
-    return {str(k): float(v) for k, v in value.items()}
+        value = text
+    return per_detector(value, name)
 
 
 @dataclass(frozen=True)
