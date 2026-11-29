@@ -1,13 +1,17 @@
-"""A 4 by 4 map at the current magnification. It takes no settings.
+"""A 4 by 4 map at the current magnification. Its one setting is the overlap.
 
     START -> fov -> plan -> tile --(tile.remaining > 0)--> tile
                              |
                              +--(otherwise)--> run -> stitch -> home -> END
 
-The field of view is read from the microscope and sixteen tiles are laid around the current stage position.
-Tiles are reached by image shift and each is checked against the tile before it. A tile that does not fit
-gets a bridging image closer to the last one. If the field of view is too large for image shift alone, the
-stage moves between groups of tiles.
+The field of view is read from the microscope, and sixteen tiles covering a square about 3.1 fields of view
+across (at overlap 0.3) are centred on the current view. Tiles are reached by image shift, and each is checked
+against the tile before it where the two overlap; a tile that does not fit gets one bridging image closer to the
+last, and bridging images are added to the map. When the square is wider than the image shift reaches, the stage
+moves between groups of tiles, and the first tile after a stage move is not checked.
+
+At the end the field of view, image shift and stage are put back. A failed or stopped run puts back the field of
+view and image shift and leaves the stage where it is. The beam is blanked after every image.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ def build(use: Steps) -> StateGraph:
 
     # Nodes. "{node.output}" is an earlier node's output, "{inputs.name}" a run input.
     graph.add_node("fov", use.block("run_tool", tool="*_get_fov"))
+    # per_side sets the grid; size_m is only plan_survey's required starting size, one field of view.
     graph.add_node("plan", use.block("plan_survey", size_m="{fov.result}", fov_m="{fov.result}", per_side=4, overlap="{inputs.overlap}"))
     graph.add_node("tile", use.block(
         "survey_tiles",
@@ -64,8 +69,8 @@ def build(use: Steps) -> StateGraph:
 
 WORKFLOW = Workflow(
     name="map_4x4",
-    summary="Map a 4 by 4 grid of scanned images around the current stage position at the current field of view, checking each tile "
-            "against the one before it as it is taken, then stitch it into one map. Takes no settings.",
+    summary="Map a 4 by 4 grid of scanned images around the current view at the current field of view, checking each tile "
+            "against the one before it as it is taken, then stitch it into one map. Its one setting is the overlap (default 0.3).",
     inputs=INPUTS,
     budget={"max_seconds": 3600, "max_tool_calls": 800},
     build=build,

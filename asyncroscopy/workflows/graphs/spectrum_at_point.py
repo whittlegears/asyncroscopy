@@ -2,8 +2,9 @@
 
     START -> move -> spectrum -> peaks -> END
 
-The stage moves to the point (keeping its height and tilts), the beam is parked on it, the spectrum is taken and
-the beam blanked, then the spectrum's peaks are read. The position comes from somewhere exact: a region of a map, a
+The stage moves to the point (keeping its height and tilts), the blanked beam is parked on it (at the centre of the
+view when the image shift is zero) and unblanked, the spectrum is taken and the beam blanked, then the spectrum's
+peaks are read. The position comes from somewhere exact: a region of a map, a
 point of interest, coordinates the user gave.
 """
 

@@ -91,9 +91,11 @@ def test_the_measurement_workflows_lint_clean():
 
 def test_a_spectrum_on_a_feature_surveys_finds_measures_reads_and_puts_the_field_back(tmp_path):
     instrument, analysis, state = scope()
-    record = run("spectrum_on_feature", {}, instrument, analysis, tmp_path)
+    record = run("spectrum_on_feature", {"fov_m": 3e-7}, instrument, analysis, tmp_path)
     assert record["state"] == "done", record
     assert instrument.names()[:4] == ["Twin_get_fov", "Twin_set_fov", "Twin_unblank_beam", "Twin_acquire_scanned_image"]
+    parked, unblanked = instrument.names().index("Twin_place_beam_at"), instrument.names().index("Twin_unblank_beam", 4)
+    assert parked < unblanked  # the beam is parked on the feature while blanked, then unblanked
     assert analysis.names() == ["find_features"]
     assert state["parked"] == [4e-7, -2e-7] and state["blanked"] and state["fov"] == 5e-8  # the field of view is put back
     outputs = record["outputs"]
@@ -188,13 +190,21 @@ def test_a_runs_instrument_calls_carry_the_caller_that_asked_for_it(tmp_path, mo
     assert reply["tools_called"]["Twin_acquire_spectrum"]["ok"] == 1
 
 
+def test_without_a_field_of_view_the_survey_is_taken_at_the_current_one(tmp_path):
+    instrument, analysis, state = scope()
+    record = run("spectrum_on_feature", {}, instrument, analysis, tmp_path)
+    assert record["state"] == "done", record
+    survey = instrument.names().index("Twin_acquire_scanned_image")
+    assert "Twin_set_fov" not in instrument.names()[:survey] and state["fov"] == 5e-8
+
+
 def test_a_run_that_fails_after_zooming_puts_the_field_back_and_a_resume_zooms_again(tmp_path):
     from asyncroscopy.workflows.runner import resume_workflow
 
     instrument, analysis, state = scope()
     good = instrument.tools["Twin_acquire_spectrum"]
     instrument.tools["Twin_acquire_spectrum"] = lambda a: "Error: detector not ready"
-    record = asyncio.run(run_workflow(get_workflow("spectrum_on_feature"), {}, instrument=instrument, analysis=analysis,
+    record = asyncio.run(run_workflow(get_workflow("spectrum_on_feature"), {"fov_m": 3e-7}, instrument=instrument, analysis=analysis,
                                       state_dir=tmp_path, run_id="zoomed"))
     assert record["state"] == "failed" and state["blanked"]
     assert state["fov"] == 5e-8  # put back although fov_back never ran

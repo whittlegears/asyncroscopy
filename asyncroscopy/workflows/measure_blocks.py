@@ -58,6 +58,8 @@ async def _zoom(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
     if isinstance(was, bool) or not isinstance(was, (int, float)) or not was > 0:
         raise BlockFailed(f"the field of view was not a number above 0: {str(was)[:200]}")
     fov = float(args["fov_m"])
+    if fov <= 0:  # 0: keep the field of view the instrument is at
+        return {"was": float(was), "fov_m": float(was)}
     ctx.changed("fov", {"tool": "*_set_fov", "arguments": {"fov": fov}}, {"tool": "*_set_fov", "arguments": {"fov": float(was)}})
     await ctx.call("*_set_fov", {"fov": fov})
     return {"was": float(was), "fov_m": fov}
@@ -68,7 +70,7 @@ register_block(Block(
     summary="Set the field of view, remembering the one before. If the run fails or is stopped before zoom_back, the runner puts the "
             "old one back; a resumed run sets this one again.",
     run=_zoom,
-    inputs={"fov_m": {"type": "number", "doc": "The field of view to set, metres."}},
+    inputs={"fov_m": {"type": "number", "doc": "The field of view to set, metres; 0 keeps the current one."}},
     outputs={"was": "number", "fov_m": "number"},
     tools=("*_get_fov", "*_set_fov"),
     acts=True,
@@ -96,7 +98,7 @@ register_block(Block(
 async def _image(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
     try:
         await ctx.call("*_unblank_beam")
-        result = await ctx.call("*_acquire_scanned_image", {"detector_list": list(args.get("detectors") or ["haadf"])})
+        result = await ctx.call("*_acquire_scanned_image", {"detector_list": list(args.get("detectors") or [])})
     finally:
         await ctx.call_always("*_blank_beam")
     return {"key": _key(result, "the image")}
@@ -106,7 +108,7 @@ register_block(Block(
     name="image",
     summary="Take one scanned image at the current field of view: unblank, acquire, blank (also when the acquisition fails).",
     run=_image,
-    inputs={"detectors": {"type": "list", "default": ["haadf"], "doc": "The detectors to read: [\"haadf\"]."}},
+    inputs={"detectors": {"type": "list", "default": [], "doc": "The detectors to read; [] (the default): the microscope's default detector."}},
     outputs={"key": "string"},
     tools=("*_unblank_beam", "*_acquire_scanned_image", "*_blank_beam"),
     always=("*_blank_beam",),
@@ -142,8 +144,8 @@ async def _spectrum_at(ctx: BlockContext, args: dict, previous: dict | None) -> 
     if not isinstance(arguments, dict):
         raise BlockFailed(f"arguments must be a mapping of the tool's arguments, not {str(arguments)[:200]}")
     try:
-        await ctx.call("*_unblank_beam")
         await ctx.call("*_place_beam_at", {"position": [x, y]})
+        await ctx.call("*_unblank_beam")
         result = await ctx.call(str(args["tool"]), arguments)
     finally:
         await ctx.call_always("*_blank_beam")  # never leave the beam parked on the sample
@@ -152,7 +154,7 @@ async def _spectrum_at(ctx: BlockContext, args: dict, previous: dict | None) -> 
 
 register_block(Block(
     name="spectrum_at",
-    summary="Park the beam on a stage position [x_m, y_m] in the current field of view, unblank, call one acquisition tool (an EDS "
+    summary="Park the blanked beam on a stage position [x_m, y_m] in the current field of view, unblank, call one acquisition tool (an EDS "
             "or EELS spectrum), and blank. The tool is named in the workflow itself.",
     run=_spectrum_at,
     inputs={"x_m": {"type": "number", "doc": "Stage x of the point, metres."},

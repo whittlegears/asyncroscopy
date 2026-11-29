@@ -14,8 +14,8 @@ tools: [run_workflow, workflow_status, view_data, find_features, "*_get_paramete
 ## A spectrum on a feature
 
 This is the `spectrum_on_feature` workflow: `run_workflow` with `{"name": "spectrum_on_feature"}`, and
-`workflow_status` with its `run_id` while it is `running`. It takes a 300 nm survey image, finds the most distinct
-feature, parks the beam there, takes an EDS spectrum, blanks the beam, reads the spectrum and puts the field of view
+`workflow_status` with its `run_id` while it is `running`. It takes a survey image at the current field of view, finds the most distinct
+feature, parks the blanked beam there, unblanks it, takes an EDS spectrum, blanks the beam, reads the spectrum and puts the field of view
 back. Add `"inputs": {"fov_m": ...}` only when the request names a field of view.
 
 When it is `done`, answer from its `outputs` without reading the spectrum again:

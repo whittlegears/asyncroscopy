@@ -289,8 +289,16 @@ def test_map_workflow_runs_tile_by_tile_and_stitches(tmp_path):
     read_at = record["outputs"]["tile"]["stage_xy_m"]
     assert read_at == [[1e-6 + dx, 2e-6 + dy] for dx, dy in shifts]
     assert analysis.log[0] == ("collect_map_run", {"image_keys": record["outputs"]["tile"]["keys"], "stage_xy_m": read_at, "fov_m": 3e-7,
-                                                   "plan": {"workflow": "map_grid", "size_m": 5e-7, "fov_m": 3e-7, "overlap": 0.3}})
+                                                   "plan": {"workflow": "map_grid", "size_m": pytest.approx(5.1e-7), "tiles_per_side": 2, "fov_m": 3e-7, "overlap": 0.3}})
     assert "stage_sigma_m" not in analysis.log[1][1]  # 0 means the analysis server default
+
+
+def test_a_run_records_the_analysis_server_its_images_are_on(tmp_path):
+    instrument, analysis, _ = twin()
+    analysis.url = "http://127.0.0.1:8013/mcp"
+    record = run(run_workflow("map_grid", INPUTS, instrument=instrument, analysis=analysis, state_dir=tmp_path))
+    assert record["analysis_url"] == "http://127.0.0.1:8013/mcp"
+    assert read_run(record["run_id"], tmp_path)["analysis_url"] == "http://127.0.0.1:8013/mcp"
 
 
 def test_the_map_can_move_the_stage_instead_and_a_square_beyond_the_beams_reach_is_refused(tmp_path):
@@ -665,7 +673,7 @@ def test_a_draft_runs_on_the_twin_and_on_an_instrument_only_after_a_person_appro
     hardware_instrument, hardware_analysis, hardware_state = twin()
     on_hardware = WorkflowServer(FakeEndpoints(hardware_instrument, hardware_analysis, None, "tango://scope-a:9094"), state_dir=tmp_path / "hw",
                                  library=library, hardware=True)
-    inputs = {"size_m": 5e-7}
+    inputs = {"size_m": 5e-7, "fov_m": 3e-7}
 
     async def as_the_agent():
         async with Client(on_twin.mcp) as client:
@@ -690,7 +698,7 @@ def test_a_draft_runs_on_the_twin_and_on_an_instrument_only_after_a_person_appro
             assert (await call(client, "get_workflow", name="tiles_only"))["source"] == TEMPLATE
             return await call(client, "run_workflow", name="tiles_only", inputs=inputs)
     rehearsed = run(as_the_agent())
-    assert rehearsed["state"] == "done" and state["taken"] == 4 and state["blanked"]  # a draft runs on the twin without approval
+    assert rehearsed["state"] == "done" and state["taken"] == 4 and state["blanked"], rehearsed  # a draft runs on the twin without approval
 
     async def on_the_instrument(tool="run_workflow", **arguments):
         async with Client(on_hardware.mcp) as client:
@@ -758,11 +766,11 @@ def test_rehearsals_are_kept_for_the_person_approving_and_an_approvers_list_is_h
     async def rehearse(server, **inputs):
         async with Client(server.mcp) as client:
             return await call(client, "run_workflow", name="tiles_only", inputs=inputs)
-    assert run(rehearse(failing))["state"] == "failed"
+    assert run(rehearse(failing, fov_m=3e-7))["state"] == "failed"
     kept = library.rehearsals("tiles_only")
     assert [r["state"] for r in kept] == ["failed"] and "detector timeout" in kept[0]["error"]
     instrument, analysis, state = twin()
-    assert run(rehearse(WorkflowServer(FakeEndpoints(instrument, analysis, True), state_dir=tmp_path / "b", library=library)))["state"] == "done"
+    assert run(rehearse(WorkflowServer(FakeEndpoints(instrument, analysis, True), state_dir=tmp_path / "b", library=library), fov_m=3e-7))["state"] == "done"
     assert [r["state"] for r in library.rehearsals("tiles_only", library.workflow("tiles_only").hash())] == ["failed", "done"]
     # An edited draft has no rehearsals but can still be approved.
     assert library.propose(TEMPLATE.replace("max_visits=400", "max_visits=300"))["ok"]
@@ -1228,7 +1236,7 @@ def test_a_person_reviews_approves_and_rejects_through_the_operator_endpoint_onl
     assert not run(as_the_person("approve_workflow", name="map_grid", approver="sam", expected_hash="x"))["ok"]  # shipped: nothing to approve
     assert "no workflow named" in run(as_the_person("review_workflow", name="nothing_here"))["error"]
 
-    assert run(as_the_agent("run_workflow", name="tiles_only", inputs={"size_m": 5e-7}))["state"] == "done"
+    assert run(as_the_agent("run_workflow", name="tiles_only", inputs={"size_m": 5e-7, "fov_m": 3e-7}))["state"] == "done"
     review = run(as_the_person("review_workflow", name="tiles_only"))
     (rehearsal,) = review["rehearsals"]
     assert rehearsal["state"] == "done" and rehearsal["this_code"] and rehearsal["at"] > 0 and rehearsal["inputs"]["size_m"] == 5e-7
@@ -1298,7 +1306,7 @@ def test_review_and_approve_agree_on_an_expired_approval(tmp_path, monkeypatch):
     workflows = WorkflowServer(FakeEndpoints(instrument, analysis, True), state_dir=tmp_path / "state", library=library)
     tools = {fn.__name__: fn for fn in workflows.tools() + workflows.operator_tools()}
     assert run(tools["propose_workflow"](user_request=ASKED, source=TEMPLATE))["ok"]
-    assert run(tools["run_workflow"](name="tiles_only", inputs={"size_m": 5e-7}))["state"] == "done"
+    assert run(tools["run_workflow"](name="tiles_only", inputs={"size_m": 5e-7, "fov_m": 3e-7}))["state"] == "done"
     reviewed = workflows.review("tiles_only")["hash"]
     first = run(tools["approve_workflow"](name="tiles_only", approver="sam", expected_hash=reviewed, days=1))
     assert first["ok"] and first["approval"]["rehearsed"]["inputs"]["size_m"] == 5e-7

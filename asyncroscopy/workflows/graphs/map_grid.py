@@ -4,9 +4,13 @@
                       |
                       +--(otherwise)--> home -> run -> stitch -> END
 
-Tiles are reached by image shift by default, so the stage does not move. Use ``move_by: stage`` for a square
-larger than the image shift can reach. The run puts the instrument back as it found it and blanks the beam.
-Each tile is a checkpoint, so a stopped or failed run continues at its next tile.
+Give the size of the square or the number of tiles along each side. Tiles are taken at the field of view the
+instrument is at unless fov_m is given. They are reached by image shift by default, so the stage does not move;
+use ``move_by: stage`` for a square larger than the image shift can reach.
+
+At the end the field of view and the image shift (or, with ``move_by: stage``, the stage) are put back, and the
+beam is blanked after every tile. State is saved after each tile, so resume_workflow continues a stopped or failed
+run at the tile that was not finished.
 """
 
 from __future__ import annotations
@@ -16,13 +20,13 @@ from langgraph.graph import END, START, StateGraph
 from ..graph import Steps, Workflow, WorkflowState
 
 INPUTS = {
-    "size_m": {"type": "number", "default": 6.0e-7, "min": 5.0e-8, "max": 2.0e-5,
-               "doc": "Side of the square to map, metres. Not used when tiles_per_side is given."},
+    "size_m": {"type": "number", "default": 0, "min": 0, "max": 2.0e-5,
+               "doc": "Side of the square to map, metres. Give this or tiles_per_side."},
     "tiles_per_side": {"type": "integer", "default": 0, "min": 0, "max": 44,
                        "doc": "Tiles along each side: 4 for 'a 4 by 4 grid'. Give this, not size_m, when the request names a count. "
                               "0: as many as size_m needs."},
-    "fov_m": {"type": "number", "default": 3.0e-7, "min": 2.0e-8, "max": 5.0e-6,
-              "doc": "Field of view of one tile, metres. For a map at the current magnification pass what get_fov returns."},
+    "fov_m": {"type": "number", "default": 0, "min": 0, "max": 5.0e-6,
+              "doc": "Field of view of one tile, metres. 0: the field of view the instrument is at now."},
     "overlap": {"type": "number", "default": 0.3, "min": 0.05, "max": 0.5,
                 "doc": "Fraction of a tile shared with its neighbour. Lower values leave less to match on."},
     "move_by": {"type": "string", "default": "image_shift",
@@ -53,7 +57,7 @@ def build(use: Steps) -> StateGraph:
     graph.add_node("tile", use.block(
         "acquire_tile",
         tiles="{plan.tiles}",
-        fov_m="{inputs.fov_m}",
+        fov_m="{plan.fov_m}",
         stage_rest="{plan.stage_rest}",
         move_by="{inputs.move_by}",
         origin_xy_m="{plan.start_xy_m}",
@@ -72,8 +76,8 @@ def build(use: Steps) -> StateGraph:
         "collect_run",
         keys="{tile.keys}",
         stage_xy_m="{tile.stage_xy_m}",
-        fov_m="{inputs.fov_m}",
-        plan={"workflow": "map_grid", "size_m": "{inputs.size_m}", "fov_m": "{inputs.fov_m}", "overlap": "{inputs.overlap}"},
+        fov_m="{plan.fov_m}",
+        plan={"workflow": "map_grid", "size_m": "{plan.size_m}", "tiles_per_side": "{plan.rows}", "fov_m": "{plan.fov_m}", "overlap": "{inputs.overlap}"},
     ))
     graph.add_node("stitch", use.block("stitch_map", run="{run.run}", stage_sigma_m="{inputs.stage_sigma_m}"))
 
@@ -88,9 +92,10 @@ def build(use: Steps) -> StateGraph:
 
 WORKFLOW = Workflow(
     name="map_grid",
-    summary="Map a square around the current stage position as a grid of scanned-image tiles, reached by image shift (the stage stays "
-            "still) or by moving the stage, then stitch it into one map. For 'an N by N grid' give tiles_per_side=N.",
+    summary="Map a square around the current stage position as a grid of scanned-image tiles at the current field of view (or fov_m), "
+            "reached by image shift (the stage stays still) or by moving the stage, then stitch it into one map. Give size_m, or for "
+            "'an N by N grid' tiles_per_side=N.",
     inputs=INPUTS,
-    budget={"max_seconds": 7200, "max_tool_calls": 9000},
+    budget={"max_seconds": 43200, "max_tool_calls": 16000},
     build=build,
 )

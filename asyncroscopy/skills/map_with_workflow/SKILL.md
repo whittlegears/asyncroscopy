@@ -17,12 +17,12 @@ A map is ONE `run_workflow` call. Never loop over `move_stage`, `set_image_shift
 
 ## 1. Inputs
 
-Read the field of view first (`fov_m` of `<Microscope>_get_parameters`, metres) and pass it as `fov_m`, so the map is at the magnification the user is looking at. Left out, `fov_m` is 300 nm, which changes the magnification.
+Leave `fov_m` out to map at the magnification the user is looking at: the workflow reads the current field of view. Give `fov_m` only when the user names a field of view per tile.
 
 | Request says | `inputs` |
 | :-- | :-- |
-| "a 4 by 4 grid", "4 x 4 map", "N by N tiles" | `{"tiles_per_side": 4, "fov_m": <that fov_m>}`. Do not work out a size. |
-| "a 2 um square", "map 500 nm around here" | `{"size_m": 2e-6, "fov_m": <that fov_m>}` |
+| "a 4 by 4 grid", "4 x 4 map", "N by N tiles" | `{"tiles_per_side": 4}`. Do not work out a size. |
+| "a 2 um square", "map 500 nm around here" | `{"size_m": 2e-6}` |
 | a field of view per tile ("300 nm tiles") | that value as `fov_m` |
 | nothing about overlap | leave `overlap` out (0.3) |
 

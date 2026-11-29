@@ -3,8 +3,8 @@
     START -> regions -> move -> zoom -> survey -> feature -> spectrum -> peaks -> fov_back -> END
 
 The map's best regions are listed, the stage moves to the first, and from there it is ``spectrum_on_feature``: a
-survey image, its most distinct feature (a region's centre can be bare support), the spectrum on that feature, and
-its peaks. A map with no scored regions stops the run at ``regions``, before the stage moves. The field of view is put back at the end, and also when the run fails or is
+survey image with the microscope's default detector, its most distinct feature (a region's centre can be bare
+support), the beam parked on that feature and then unblanked for the spectrum, and its peaks. A map with no scored regions stops the run at ``regions``, before the stage moves. The field of view is put back at the end, and also when the run fails or is
 stopped part way. The stage stays at the region, as it does when the run succeeds.
 """
 
@@ -16,9 +16,9 @@ from ..graph import Steps, Workflow, WorkflowState
 
 INPUTS = {
     "map": {"type": "string", "doc": "The stitched map's key (scored: made with find_regions, or scored with score_map)."},
-    "top_k": {"type": "integer", "default": 3, "min": 1, "max": 20, "doc": "How many of the map's best regions to list."},
-    "fov_m": {"type": "number", "default": 3.0e-7, "min": 2.0e-8, "max": 5.0e-6,
-              "doc": "Field of view of the survey image at the region, metres."},
+    "top_k": {"type": "integer", "default": 3, "min": 1, "max": 20, "doc": "How many of the map's best regions to list in the run's record; only the first is measured."},
+    "fov_m": {"type": "number", "default": 0, "min": 0, "max": 5.0e-6,
+              "doc": "Field of view of the survey image at the region, metres. 0: the field of view the instrument is at."},
 }
 
 
@@ -29,7 +29,7 @@ def build(use: Steps) -> StateGraph:
     graph.add_node("regions", use.block("best_regions", map="{inputs.map}", top_k="{inputs.top_k}"))
     graph.add_node("move", use.block("move_to", x_m="{regions.x_m}", y_m="{regions.y_m}"))
     graph.add_node("zoom", use.block("zoom", fov_m="{inputs.fov_m}"))
-    graph.add_node("survey", use.block("image", detectors=["haadf"]))
+    graph.add_node("survey", use.block("image"))
     graph.add_node("feature", use.block("find_feature", image="{survey.key}"))
     graph.add_node("spectrum", use.block(
         "spectrum_at",
@@ -57,7 +57,7 @@ def build(use: Steps) -> StateGraph:
 WORKFLOW = Workflow(
     name="spectrum_at_best_region",
     summary="Take an EDS spectrum at the best region of a scored map: list its best regions, move to the first, find the most "
-            "distinct feature there in a survey image, take the spectrum on it, blank, and read which elements it shows.",
+            "distinct feature there in a survey image, park the beam on it, take the spectrum, blank, and read which elements it shows.",
     inputs=INPUTS,
     budget={"max_seconds": 900, "max_tool_calls": 40},
     build=build,

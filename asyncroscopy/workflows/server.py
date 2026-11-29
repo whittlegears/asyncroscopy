@@ -46,7 +46,7 @@ from .library import APPROVED, SHIPPED, Library, needs_approval
 MIN_REQUEST_CHARS = 12  # shorter than this is a placeholder and not a real request
 MAX_WAIT_S = 100.0  # below the 120 s our MCP client allows for one call
 RECORD_KEYS = ("run_id", "workflow", "state", "queue", "problems", "error", "questions", "approvals", "inputs", "outputs", "at_node", "cleanup", "unrestored",
-               "calls", "tools_called", "started", "ended")
+               "calls", "tools_called", "started", "ended", "analysis_url")
 OUTPUT_CHARS = 1500
 GOING = ("running", "queued")  # a run in one of these has a process driving it, or waiting to
 

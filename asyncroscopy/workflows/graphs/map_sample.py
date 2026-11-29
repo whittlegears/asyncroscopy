@@ -10,16 +10,19 @@
        +--(otherwise)--> home -> END
 
 Level 0 covers ``size_m`` at ``fov_m``. Each deeper level covers the same square at a field of view ``zoom``
-times smaller, and every level is stitched into its own map. Within a level the stage moves between groups of
-tiles and the tiles in a group are reached by image shift. Each tile is checked against the one before it,
-and a tile that does not fit gets a bridging image.
+times smaller, and every level is stitched into its own map. Tiles are reached by image shift; when the square is
+wider than the image shift reaches, the stage moves between groups of tiles. Each tile is checked against the
+one before it where the two overlap (not the first tile after a stage move), and a tile that does not fit gets
+a bridging image.
 
 The inner loop is ``tile -> eds -> eels``. ``tile`` takes up to ``batch`` tiles a visit and stops early at a
 tile due for spectra, where ``eds`` and ``eels`` each take a spectrum if switched on. To do more at those
 points, add a node between ``tile`` and the edge back.
 
-A plan of more than ``ask_over`` images is put to a person before the first move. The run puts the instrument
-back as it found it and blanks the beam.
+A plan of more than ``ask_over`` images is put to a person before the first move. EDS spectra are marked on the
+map at their tiles; EELS spectra are kept in the run's record but are not marked on the map. A run that finishes
+puts back the field of view, the image shift and the stage; a failed or stopped one puts back the field of view
+and image shift and leaves the stage. The beam is blanked after every image and spectrum.
 """
 
 from __future__ import annotations
@@ -52,7 +55,7 @@ INPUTS = {
     "spectra_every": {"type": "integer", "default": 0, "min": 0, "max": 20000,
                       "doc": "Take spectra at every this many tiles (at most 500 points a run). 0: none."},
     "eds": {"type": "boolean", "default": False, "doc": "At those tiles take an EDS spectrum."},
-    "eels": {"type": "boolean", "default": False, "doc": "At those tiles take an EELS spectrum (after the EDS one)."},
+    "eels": {"type": "boolean", "default": False, "doc": "At those tiles take an EELS spectrum (after the EDS one); kept in the run's record, not marked on the map."},
     "spectra_at": {"type": "list", "default": [0.5, 0.5], "doc": "Where on the tile the beam is parked: [x, y] as fractions of the image, x from the left, y from the top."},
     "max_shift_m": {"type": "number", "default": 1.0e-6, "min": 1.0e-8, "max": 1.0e-6,
                     "doc": "The largest image shift per axis, metres: how far from a stage position a tile may be."},
@@ -154,9 +157,9 @@ def build(use: Steps) -> StateGraph:
 WORKFLOW = Workflow(
     name="map_sample",
     summary="Map a large square of the sample, up to thousands of images: one stitched map at fov_m, and with depth a finer map of the "
-            "same square for each level. The stage moves between groups of tiles, tiles are reached by image shift and checked as they "
-            "are taken, and EDS or EELS spectra can be taken at every so many tiles. A large plan is put to a person before it starts.",
+            "same square for each level. Tiles are reached by image shift (the stage moves between groups when the square is wider "
+            "than that reaches) and checked as they are taken, and EDS or EELS spectra can be taken at every so many tiles. A large plan is put to a person before it starts.",
     inputs=INPUTS,
-    budget={"max_seconds": 172800, "max_tool_calls": 200000},
+    budget={"max_seconds": 172800, "max_tool_calls": 600000},
     build=build,
 )

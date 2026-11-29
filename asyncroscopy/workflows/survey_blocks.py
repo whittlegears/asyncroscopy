@@ -282,7 +282,7 @@ register_block(Block(
         "stage_rest": {"type": "list", "doc": "[z, alpha, beta] kept for every stage move (plan_survey's stage_rest)."},
         "start_shift_m": {"type": "list", "default": None, "doc": "The image shift to measure from and go back to (plan_survey's start_shift_m)."},
         "start_fov_m": {"type": "number", "default": None, "doc": "The field of view to put back if a visit fails or the run is stopped (plan_survey's start_fov_m)."},
-        "detectors": {"type": "list", "default": ["haadf"], "doc": "Detectors of the scanned image."},
+        "detectors": {"type": "list", "default": [], "doc": "Detectors of the scanned image; [] (the default): the microscope's default detector."},
         "batch": {"type": "integer", "default": 50, "doc": "Tiles a visit takes before the run is checkpointed; a visit that fails is repeated from its first tile."},
         "check": {"type": "boolean", "default": True, "doc": "Check each tile against the tile before it as it is taken."},
         "retries": {"type": "integer", "default": 1, "doc": "Bridging images to try for a tile that does not fit; each is closer to the last tile than the one before."},

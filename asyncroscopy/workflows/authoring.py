@@ -43,7 +43,7 @@ from asyncroscopy.workflows import Steps, Workflow, WorkflowState
 
 INPUTS = {
     "size_m": {"type": "number", "default": 6.0e-7, "min": 1.0e-7, "max": 5.0e-6, "doc": "Side of the square, metres."},
-    "fov_m": {"type": "number", "default": 3.0e-7, "min": 2.0e-8, "max": 5.0e-6, "doc": "Field of view of one tile, metres."},
+    "fov_m": {"type": "number", "default": 0, "min": 0, "max": 5.0e-6, "doc": "Field of view of one tile, metres. 0: the field of view the instrument is at."},
 }
 
 
@@ -53,7 +53,7 @@ def build(use: Steps) -> StateGraph:
     graph.add_node("tile", use.block(
         "acquire_tile",
         tiles="{plan.tiles}",
-        fov_m="{inputs.fov_m}",
+        fov_m="{plan.fov_m}",
         stage_rest="{plan.stage_rest}",
         start_fov_m="{plan.start_fov_m}",
     ))
@@ -87,12 +87,12 @@ INPUTS = {
 
 def build(use: Steps) -> StateGraph:
     graph = StateGraph(WorkflowState)
-    graph.add_node("image", use.block("run_tool", tool="*_acquire_scanned_image", arguments={"detector_list": ["haadf"]}))
+    graph.add_node("image", use.block("run_tool", tool="*_acquire_scanned_image", arguments={"detector_list": []}))
     graph.add_node("ok", use.block("ask_person", question="Zoom in here and take an EDS and an EELS spectrum?", options=["yes", "no"], show="{image.key}"))
     graph.add_node("zoom", use.block("run_tool", tool="*_set_fov", arguments={"fov": "{inputs.fov_m}"}))
     graph.add_node("eds", use.block("run_tool", tool="*_acquire_spectrum", arguments={"detector_name": "eds"}))
     graph.add_node("eels", use.block("run_tool", tool="*_acquire_eels_spectrum"))
-    graph.add_node("look", use.block("run_tool", tool="*_acquire_scanned_image", arguments={"detector_list": ["haadf"]}))
+    graph.add_node("look", use.block("run_tool", tool="*_acquire_scanned_image", arguments={"detector_list": []}))
     graph.add_edge(START, "image")
     graph.add_edge("image", "ok")
     graph.add_conditional_edges("ok", use.when('ok.answer == "yes"', then="zoom", otherwise=END))

@@ -33,17 +33,24 @@ def _numbers(value, count: int, what: str) -> list[float]:
 
 
 async def _plan_grid(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
-    size, fov, overlap = float(args["size_m"]), float(args["fov_m"]), float(args["overlap"])
+    size, fov, overlap = float(args.get("size_m") or 0.0), float(args.get("fov_m") or 0.0), float(args["overlap"])
     if not 0.0 <= overlap < 0.9:
         raise BlockFailed(f"overlap {overlap} must be from 0 to below 0.9")
-    if fov <= 0 or size <= 0:
-        raise BlockFailed("size_m and fov_m must be above 0")
-    stage = _numbers(await ctx.call("*_get_stage"), 5, "the stage position")
-    centre = args.get("centre_xy_m") or stage[:2]
-    step = fov * (1.0 - overlap)
     asked = int(args.get("per_side") or 0)  # when given, the tile count sets the size
     if asked < 0:
         raise BlockFailed(f"per_side {asked} must be 0 (work it out from size_m) or above")
+    if size < 0 or fov < 0:
+        raise BlockFailed("size_m and fov_m must not be negative")
+    if size == 0 and asked == 0:
+        raise BlockFailed("give size_m (the side of the square) or per_side (tiles along each side); neither was given")
+    start_fov = await ctx.call("*_get_fov")  # the run puts this back when it ends
+    if isinstance(start_fov, bool) or not isinstance(start_fov, (int, float)) or not start_fov > 0:
+        raise BlockFailed(f"the field of view was not a number above 0: {str(start_fov)[:200]}")
+    if fov == 0:  # 0: tiles at the field of view the instrument is at now
+        fov = float(start_fov)
+    stage = _numbers(await ctx.call("*_get_stage"), 5, "the stage position")
+    centre = args.get("centre_xy_m") or stage[:2]
+    step = fov * (1.0 - overlap)
     per_side = asked or (max(1, math.ceil((size - fov) / step - 1e-9) + 1) if size > fov else 1)
     if per_side * per_side > MAX_TILES:
         raise BlockFailed(f"a {size:g} m square at a {fov:g} m field of view is {per_side * per_side} tiles, over the limit of {MAX_TILES}; use a larger fov_m")
@@ -54,9 +61,6 @@ async def _plan_grid(ctx: BlockContext, args: dict, previous: dict | None) -> di
         for col in cols:
             tiles.append([centre[0] + start + col * step, centre[1] + start + row * step])
     start_shift = [0.0, 0.0]
-    start_fov = await ctx.call("*_get_fov")  # the run puts this back when it ends
-    if isinstance(start_fov, bool) or not isinstance(start_fov, (int, float)) or not start_fov > 0:
-        raise BlockFailed(f"the field of view was not a number above 0: {str(start_fov)[:200]}")
     if _move_by(args) == "image_shift":
         # Refuse a grid the image shift cannot reach now, before anything moves.
         reach = await ctx.call("*_get_image_shift_limit")
@@ -70,7 +74,7 @@ async def _plan_grid(ctx: BlockContext, args: dict, previous: dict | None) -> di
                               f"map a square of at most {2 * limit + fov:.3g} m around the stage position, or use move_by stage")
         start_shift = _numbers(await ctx.call("*_get_image_shift"), 2, "the image shift")[:2]
     return {"tiles": tiles, "count": len(tiles), "rows": per_side, "cols": per_side, "stage_rest": stage[2:5], "start_xy_m": stage[:2],
-            "start_shift_m": start_shift, "start_fov_m": float(start_fov)}
+            "start_shift_m": start_shift, "start_fov_m": float(start_fov), "fov_m": fov, "size_m": fov + (per_side - 1) * step}
 
 
 register_block(Block(
@@ -78,8 +82,8 @@ register_block(Block(
     summary="Plan a square grid of overlapping tiles around the current stage position (or a given centre). Moves nothing.",
     run=_plan_grid,
     inputs={
-        "size_m": {"type": "number", "doc": "Side of the square to cover, metres."},
-        "fov_m": {"type": "number", "doc": "Field of view of one tile, metres."},
+        "size_m": {"type": "number", "default": 0.0, "doc": "Side of the square to cover, metres. 0: per_side must be given."},
+        "fov_m": {"type": "number", "default": 0.0, "doc": "Field of view of one tile, metres. 0: the field of view the instrument is at."},
         "overlap": {"type": "number", "default": 0.3, "doc": "Fraction of a tile shared with its neighbour."},
         "per_side": {"type": "integer", "default": 0, "doc": "Tiles along each side (4 for a 4 by 4 grid); then size_m is not used. 0: as many as size_m needs."},
         "centre_xy_m": {"type": "list", "default": None, "doc": "[x, y] in metres; leave out for the current position."},
@@ -88,7 +92,7 @@ register_block(Block(
                                                                  "refused. 0: the instrument's own limit (get_image_shift_limit); never more than it."},
     },
     outputs={"tiles": "list", "count": "integer", "rows": "integer", "cols": "integer", "stage_rest": "list", "start_xy_m": "list",
-             "start_shift_m": "list", "start_fov_m": "number"},
+             "start_shift_m": "list", "start_fov_m": "number", "fov_m": "number", "size_m": "number"},
     tools=("*_get_stage", "*_get_image_shift", "*_get_image_shift_limit", "*_get_fov"),
 ))
 
@@ -192,7 +196,7 @@ register_block(Block(
         "tiles": {"type": "list", "doc": "plan_grid's tiles."},
         "fov_m": {"type": "number", "doc": "Field of view of one tile, metres."},
         "stage_rest": {"type": "list", "doc": "[z, alpha, beta] kept for every move (plan_grid's stage_rest)."},
-        "detectors": {"type": "list", "default": ["haadf"], "doc": "Detectors of the scanned image."},
+        "detectors": {"type": "list", "default": [], "doc": "Detectors of the scanned image; [] (the default): the microscope's default detector."},
         "move_by": {"type": "string", "default": "stage", "doc": "image_shift: set the image shift for each tile and leave the stage still; stage: move the stage."},
         "origin_xy_m": {"type": "list", "default": None, "doc": "With image_shift: the stage [x, y] the shifts are measured from (plan_grid's start_xy_m)."},
         "start_shift_m": {"type": "list", "default": None, "doc": "With image_shift: the image shift to go back to after every tile (plan_grid's start_shift_m); left out: [0, 0]."},

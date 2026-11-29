@@ -226,6 +226,8 @@ async def run_workflow(
     unchecked = workflow.lint()
     record = {"run_id": run_id, "workflow": workflow.name, "hash": unchecked["hash"], "inputs": dict(inputs or {}),
               "state": "refused", "started": time.time(), "ended": None, "outputs": {}, "calls": 0, "problems": []}
+    if getattr(analysis, "url", None):  # where this run's images and maps are, for an app that shows them
+        record["analysis_url"] = analysis.url
     if unchecked["hash"] is None:  # the graph could not be built
         record["problems"] = list(unchecked["problems"])
         return record
