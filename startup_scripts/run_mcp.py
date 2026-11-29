@@ -109,6 +109,8 @@ class MCPConfig:
     # beam_path {"state_command", "state_from", "blocked_when"}, checked before each acquisition (None: the packaged defaults).
     argument_hints: dict[str, dict] = field(default_factory=dict)
     beam_path: dict | None = None
+    # mcp.command_timeout_s: how long one device command may take. None means the server's default (COMMAND_TIMEOUT_MILLIS).
+    command_timeout_s: float | None = None
     # http_host 0.0.0.0 on a stack that is not simulated binds 127.0.0.1 unless this is true. The devices' simulated property says which it is.
     allow_remote_bind: bool = False
     # Bearer-token verification by the facility's token service. None means no token check. See docs/Operation/remote_access.md.
@@ -166,6 +168,20 @@ def _operator_port(mcp: dict, path) -> int | None:
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535 or port == mcp.get('http_port'):
         raise ValueError(f"{path}: mcp.operator_port must be a port from 1 to 65535 other than mcp.http_port, not {port!r}")
     return port
+
+
+def _command_timeout(mcp: dict, path) -> float | None:
+    """mcp.command_timeout_s as a number of seconds over 0; None when the config does not give it."""
+    value = mcp.get('command_timeout_s')
+    if value in (None, ''):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if not seconds > 0:
+        raise ConfigError([f'{path}: mcp.command_timeout_s must be a number of seconds over 0, got {value!r}'])
+    return seconds
 
 
 def _preconditions(mcp: dict, path) -> dict:
@@ -232,6 +248,7 @@ def load_config(path: Path) -> Config:
             approval_ttl_s=float(mcp.get('approval_ttl_s') or default_approval_ttl_s),
             job_limits={str(k): float(v) for k, v in (mcp.get('job_limits') or {}).items() if v not in (None, '')},
             **_preconditions(mcp, path),
+            command_timeout_s=_command_timeout(mcp, path),
             allow_remote_bind=mcp.get('allow_remote_bind') is True,
             # A relative public_key_file is read from the project directory. Dev tokens live under outputs/dev_tokens.
             auth=AuthSettings.from_config(mcp.get('auth'), base_dir=PROJECT_DIR),
@@ -342,6 +359,8 @@ def build_command(config: Config) -> list[str]:
         command.extend(['--argument-hints-json', json.dumps(config.mcp.argument_hints)])
     if config.mcp.beam_path is not None:
         command.extend(['--beam-path-json', json.dumps(config.mcp.beam_path)])
+    if config.mcp.command_timeout_s is not None:
+        command.extend(['--command-timeout-s', str(config.mcp.command_timeout_s)])
     if config.mcp.allow_remote_bind:
         command.append('--allow-remote-bind')
     if config.mcp.auth is not None:

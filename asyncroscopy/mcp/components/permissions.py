@@ -26,7 +26,9 @@ from asyncroscopy.safety.policy import hard_blocked, names_command
 if TYPE_CHECKING:
     from asyncroscopy.mcp.mcp_server import MCPServer, ServerConfig
 
-always_run = frozenset({"endpoint_info", "action_space", "find_tools", "call_tool", "stop_all"})
+# The endpoint's own contract tools: never held. call_tool is judged as the tool it names; take_turn and give_turn move
+# nothing, and holding them for a person would stop a run from queueing for the instrument.
+always_run = frozenset({"endpoint_info", "action_space", "find_tools", "call_tool", "stop_all", "take_turn", "give_turn"})
 STRICTNESS = {"allow": 0, "approve": 1, "never": 2}
 cleared: ContextVar[frozenset[str]] = ContextVar("permission_cleared", default=frozenset())  # the tools the gate decided for the call being served
 

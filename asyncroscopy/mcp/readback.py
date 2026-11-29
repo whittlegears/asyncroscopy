@@ -30,6 +30,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 
 from asyncroscopy.data.data_reader import numpy_to_python
+from asyncroscopy.core.names import tool_name
 from asyncroscopy.mcp.action_roles import READ_VERBS, SETTER_ROLES, STATE_WORDS, UNCOMPARED_ROLES, subject
 from asyncroscopy.mcp.interceptors import Call, Interceptor, describe_error
 from asyncroscopy.safety.policy import _word_list
@@ -113,7 +114,8 @@ class ReadBack(Interceptor):
         for command in source["commands"]:
             t0 = time.perf_counter()
             try:
-                value = numpy_to_python(getattr(self.server.devices[call.tool.device or ""].proxy, command)())
+                # The tool's own device call (MCPServer.invokers), so any getter the bridge serves works, command or not.
+                value = numpy_to_python(self.server.invokers[tool_name(call.tool.device or "", command)]())
             except Exception as exc:
                 errors.append(describe_error(exc))
                 continue

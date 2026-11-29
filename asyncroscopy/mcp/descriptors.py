@@ -21,6 +21,7 @@ A device command's facts come from, in order:
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Any
@@ -48,6 +49,14 @@ NATIVE: dict[str, tuple[str, str, bool, bool]] = {
     "get_permissions": ("setting.read", "low", False, False),
     "set_permission": ("setting.set", "high", True, False),
     "set_group_permission": ("setting.set", "high", True, False),
+    # It stops what acts; a stop is never held, so it is low.
+    "stop_all": ("safe_stop", "low", True, False),
+    # They decide which run may act on the instrument; they move nothing themselves.
+    "take_turn": ("other", "low", True, False),
+    "give_turn": ("other", "low", True, False),
+    # It runs another tool. The token check and the permissions gate judge the tool it names on each call; setup
+    # sets ``acts`` from the tools it can reach (MCPServer._natives).
+    "call_tool": ("other", "low", True, False),
 }
 # Envelope verbs that only read a job.
 JOB_READS = frozenset({"job_status", "results"})
@@ -103,6 +112,9 @@ class DeviceInfo:
     in_types: dict[str, Any] = field(default_factory=dict)  # Tango input type of each command
     hints: dict[str, dict] = field(default_factory=dict)  # action_hints entry of each command
     hints_unreadable: bool = False  # it has action_hints that could not be read: agents get only State and Status
+    # It serves an action_hints attribute, which only this repository's device code does. A device without one runs
+    # other code (an older server), so the MCP server does not describe its commands from this repository's source.
+    serves_hints: bool = False
 
     def kinds(self) -> set[str]:
         return {k for k in ("stem", "probe", "envelope") if getattr(self, k)}
@@ -122,6 +134,14 @@ def read_hints(proxy: Any) -> tuple[dict[str, dict] | None, str | None]:
     if not isinstance(raw, dict):
         return None, f"its {ACTION_HINTS} is not a JSON object"
     return {str(c): h for c, h in raw.items() if isinstance(h, dict)}, None
+
+
+def serves_hints(proxy: Any) -> bool:
+    """Whether a device serves an ``action_hints`` attribute (False when its attributes cannot be listed)."""
+    try:
+        return ACTION_HINTS in {a.lower() for a in proxy.get_attribute_list()}
+    except Exception:
+        return False
 
 
 def with_config_args(hints: dict[str, dict], dev_class: str, prefix: str, commands, argument_hints: dict[str, dict]) -> dict[str, dict]:
@@ -266,7 +286,7 @@ def with_declared_limits(parameters: dict, hint: dict) -> dict:
         if value.get("type") == "array":
             target = value["items"] = dict(value.get("items") or {})
         for key, keyword in (("min", "minimum"), ("max", "maximum")):
-            if _is_number(arg.get(key)):
+            if _is_number(arg.get(key)) and math.isfinite(arg[key]):  # JSON has no infinity
                 target[keyword] = arg[key]
         choices = arg.get("enum")
         if isinstance(choices, list) and choices and all(isinstance(c, str) for c in choices):
@@ -280,8 +300,9 @@ def with_declared_limits(parameters: dict, hint: dict) -> dict:
 
 def argument_problem(arguments: dict, hint: dict) -> str | None:
     """Why ``arguments`` (a tool call's, by parameter name) break the ``args`` of ``hint`` (an ``action_hints`` entry),
-    or None. Checks text choices (``enum``: exact, or without case when the arg has ``ignore_case: true``) and ranges (``min``/``max``, one for every element or one per
-    element); a value of another shape is left to the device."""
+    or None. Checks text choices (``enum``: exact, or without case when the arg has ``ignore_case: true``), ranges
+    (``min``/``max``) and ``finite``, each one for every element or one per element; a value of another shape is left
+    to the device."""
     args = [a for a in (hint or {}).get("args") or [] if isinstance(a, dict)]
     for arg in args:
         name = _property_for(arg, arguments, len(args))
@@ -297,7 +318,12 @@ def argument_problem(arguments: dict, hint: dict) -> str | None:
             if not _is_number(item):
                 continue
             low, high = (_per_element(arg.get(k), len(values))[i] for k in ("min", "max"))
-            if _is_number(low) and item < low or _is_number(high) and item > high:
+            # NaN is in no range. ``finite: true`` (one, or one per element) refuses NaN and infinity without a range: an
+            # older server can send them on to the hardware as a position.
+            finite = _per_element(arg.get("finite"), len(values))[i] is True
+            if finite and not math.isfinite(item):
+                return f"{label}{f' (element {i})' if isinstance(value, list) else ''} {item!r} is not a finite number"
+            if (_is_number(low) or _is_number(high)) and math.isnan(item) or _is_number(low) and item < low or _is_number(high) and item > high:
                 where = f" (element {i})" if isinstance(value, list) else ""
                 return f"{label}{where} {item!r} is outside {low if low is not None else ''}..{high if high is not None else ''}"
     return None

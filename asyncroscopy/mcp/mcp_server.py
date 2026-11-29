@@ -18,7 +18,7 @@ import re
 import socket
 import traceback
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Annotated, Any, Callable
@@ -37,7 +37,7 @@ from asyncroscopy.core.net import bind_host, is_remote_host
 from asyncroscopy.data.data_reader import numpy_to_python
 from asyncroscopy.mcp import endpoint_auth, host_guard, local_docs
 from asyncroscopy.mcp.components import data_tools, discovery, estop, jobs, memory_tools, permissions, preconditions, reference_tools, skills_tools, trace_tools, turns
-from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk, with_config_args
+from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk, serves_hints, with_config_args
 from asyncroscopy.mcp.limits import Limits
 from asyncroscopy.mcp.readback import ReadBack
 from asyncroscopy.mcp.interceptors import Call, Interceptor, run_call
@@ -49,8 +49,12 @@ from asyncroscopy.trace.writer import ToolCallLog, TraceWriter
 
 ENDPOINT_ROLES = ("agent", "operator", "monitor")
 # The Tango client default of 3000 ms is shorter than a real acquisition: the first acquire_camera_image
-# of the digital twin takes over 3 s cold. endpoint_info reports this limit as command_timeout_s.
+# of the digital twin takes over 3 s cold. This is the default when the config gives no mcp.command_timeout_s
+# (run_mcp.py also reads the stack's device_timeout_seconds). endpoint_info reports the limit as command_timeout_s.
 COMMAND_TIMEOUT_MILLIS = 30_000
+# On the agent and monitor endpoints, a DevEncoded reply with more payload bytes than this is not sent to the model:
+# the reply gives its metadata and size instead (a whole image in base64 fills a model's context).
+ENCODED_REPLY_LIMIT_BYTES = 4096
 JOB_LIMITS = ("max_duration_s", "max_dose_e_per_a2")
 
 
@@ -124,6 +128,7 @@ class MCPServer:
         approval_ttl_s: float = default_approval_ttl_s,
         argument_hints: dict[str, dict] | None = None,
         beam_path: dict | None = None,
+        command_timeout_s: float | None = None,
     ) -> None:
         """
         Args:
@@ -164,6 +169,7 @@ class MCPServer:
                 commands whose device declares none (an older server); shown in the tool schema and checked before the call.
             beam_path: {"state_command", "state_from", "blocked_when"}: every endpoint refuses an acquisition while a
                 related state reading says the beam path is blocked. None: asyncroscopy.routines.beam's defaults.
+            command_timeout_s: How long one device command may take. None: COMMAND_TIMEOUT_MILLIS.
         """
         if endpoint_role not in ENDPOINT_ROLES:
             raise ValueError(f"endpoint_role must be one of {ENDPOINT_ROLES}, got {endpoint_role!r}")
@@ -195,6 +201,9 @@ class MCPServer:
             raise ValueError("include_only_functions lists commands by name or Class.command glob; selectors such as @acts belong in needs_approval")
         self.verbose = verbose
         self.endpoint_role = endpoint_role
+        if command_timeout_s is not None and not float(command_timeout_s) > 0:
+            raise ValueError(f"command_timeout_s must be more than 0, got {command_timeout_s!r}")
+        self.command_timeout_millis = int(float(command_timeout_s) * 1000) if command_timeout_s is not None else COMMAND_TIMEOUT_MILLIS
         self.tool_log = ToolCallLog(tool_log_path) if tool_log_path else None
         self.trace = TraceWriter(
             trace_path, source="mcp", writer=f"mcp:{name}:{endpoint_role}", clock=InstrumentClock(clock_device or ""),
@@ -203,6 +212,8 @@ class MCPServer:
         self.descriptors: dict[str, ToolDescriptor] = {}  # maps a tool name to what it is, for device tools and native tools
         self.tools: dict[str, dict[str, Callable]] = {}  # tool prefix -> command -> its wrapper
         self.registered: dict[str, Tool] = {}  # maps a tool name to the MCP tool with its description and input schema
+        # Tool name -> its device call alone (JSON-safe reply, no interceptors), for reads the bridge makes itself (read-back).
+        self.invokers: dict[str, Callable[..., Any]] = {}
         self.native_names: set[str] = set()
         self.interceptors: list[Interceptor] = []
         self._lowered: set[str] = set()  # tools an override made low that the declarations or rules would hold
@@ -252,7 +263,7 @@ class MCPServer:
 
     @property
     def command_timeout_s(self) -> float:
-        return COMMAND_TIMEOUT_MILLIS / 1000
+        return self.command_timeout_millis / 1000
 
     @property
     def tool_risks(self) -> dict[str, str]:
@@ -274,6 +285,22 @@ class MCPServer:
         """The agent run of the current request (X-Asyncroscopy-Run; "" without one). Agents open a new MCP
         session for every call, so a held run_job is found again by caller and run, not by session."""
         return self._header(RUN_HEADER)
+
+    def client_scope(self) -> str:
+        """The client of the current request, for state that must follow one client from call to call (the turn, the
+        failure count): its run id; without one, its MCP session ("session:..."); "" when nothing identifies it from
+        one request to the next (an unauthenticated stateless HTTP request)."""
+        run = self.run_id()
+        if run:
+            return run
+        try:
+            from fastmcp.server.dependencies import get_context
+
+            # FastMCP's own key for data that follows one client: the session, or the token's user on a stateless connection.
+            key = get_context()._session_scope_key()
+        except Exception:
+            return ""
+        return f"session:{key}" if key else ""
 
     @staticmethod
     def _header(name: str) -> str:
@@ -322,6 +349,7 @@ class MCPServer:
             families.setdefault(dev_class, []).append(name.split("/")[1] if name.count("/") == 2 else name)
         self.devices.clear()
         self.descriptors.clear()
+        self.invokers.clear()
         self._lowered.clear()
         self.discovery_warnings = []
         tools: dict[str, dict[str, tuple[Callable, CommandInfo]]] = {}
@@ -341,7 +369,8 @@ class MCPServer:
                 held = "" if self.endpoint_role == "operator" else "; this endpoint offers only its State and Status until it is fixed and the server restarted"
                 self.discovery_warnings.append(f"{prefix}: {problem}{held}")
             device = self.add_device(prefix, dev, dev_class, stem=is_stem_device(names), probe=is_probe_device(names),
-                                     envelope=is_envelope_device(names), hints=hints or {}, hints_unreadable=hints is None)
+                                     envelope=is_envelope_device(names), hints=hints or {}, hints_unreadable=hints is None,
+                                     serves_hints=hints is None or serves_hints(dev))
             if device.envelope:
                 device.job_kind = self._attribute(dev, "job_kind")
                 device.plan_example = self._attribute(dev, "plan_example") or None
@@ -367,7 +396,7 @@ class MCPServer:
                 continue
             try:
                 dev = DeviceProxy(device_name)
-                dev.set_timeout_millis(COMMAND_TIMEOUT_MILLIS)
+                dev.set_timeout_millis(self.command_timeout_millis)
                 dev_class = dev.info().dev_class
             except Exception as exc:
                 if self.verbose:
@@ -488,6 +517,17 @@ class MCPServer:
             payload_bytes = str(payload_raw).encode("utf-8")
         return {"encoding": "base64", "metadata": metadata, "payload": base64.b64encode(payload_bytes).decode("ascii")}
 
+    def _for_caller(self, out_type: CmdArgType, reply: Any) -> Any:
+        """A DevEncoded reply as this endpoint sends it. On the agent and monitor endpoints a payload over
+        ENCODED_REPLY_LIMIT_BYTES is left out, and the reply says to read the data by its key instead."""
+        if self.endpoint_role == "operator" or out_type != CmdArgType.DevEncoded or not isinstance(reply, dict) or "payload" not in reply:
+            return reply
+        size = len(reply["payload"]) * 3 // 4 - reply["payload"][-2:].count("=")  # bytes in the base64 text
+        if size <= ENCODED_REPLY_LIMIT_BYTES:
+            return reply
+        return {"metadata": reply["metadata"], "payload_bytes": size,
+                "note": f"payload of {size} bytes not sent; read the data with view_data and the key its acquisition returned"}
+
     def _describe(self, prefix: str, dev_class: str, command_name: str, in_type: Any) -> ToolDescriptor:
         """Decide what one device command is, once, and keep it in ``descriptors``."""
         device = self.devices.get(prefix) or self.add_device(prefix, None, dev_class)
@@ -511,8 +551,11 @@ class MCPServer:
         """
         prefix = tool_prefix or dev_class
         in_type, in_desc, out_type = cmd_info.in_type, cmd_info.in_type_desc, cmd_info.out_type
-        # Fill in missing command docs from the local source so a model is not left with only a name.
-        local_summary, local_in = local_docs.describe(dev_class, command_name)
+        # Fill in missing command docs from the local source so a model is not left with only a name. Only for a device
+        # that runs this repository's code (it serves action_hints): an older server with the same class name behaves
+        # otherwise, so it keeps its own Tango doc or none.
+        device = self.devices.get(prefix)
+        local_summary, local_in = local_docs.describe(dev_class, command_name) if device is not None and device.serves_hints else ("", "")
         if local_in and in_type != CmdArgType.DevVoid and not (in_desc and not _placeholder_doc(in_desc) and _without_param_name(in_desc)):
             named = re.search(r"(?::param|@param)\s+(\w+):", in_desc or "")
             # Keep the argument name the device gave and only fill in the description.
@@ -521,10 +564,12 @@ class MCPServer:
         descriptor = self._describe(prefix, dev_class, command_name, in_type)
         unique_name = descriptor.name
         chain = [i for i in self.interceptors if i.applies(descriptor)]
+        self.invokers[unique_name] = lambda *args: self._normalize_command_result(out_type, func(*args))
 
         def _run(arguments: dict, *call_args: Any) -> Any:
-            call = Call(tool=descriptor, arguments=arguments, call_args=call_args, caller=self.caller(), run=self.run_id() or None)
-            return run_call(call, chain, lambda args: self._normalize_command_result(out_type, func(*args)))
+            call = Call(tool=descriptor, arguments=arguments, call_args=call_args, caller=self.caller(), run=self.run_id() or None,
+                        scope=self.client_scope())
+            return run_call(call, chain, lambda args: self._for_caller(out_type, self._normalize_command_result(out_type, func(*args))))
 
         py_return_type = self._tango_type_to_python(out_type)
         doc = self._tool_doc(prefix, command_name, cmd_info, local_summary)
@@ -659,16 +704,21 @@ class MCPServer:
                 fallbacks.setdefault(t.device or "", []).append(t.command or "")
         self.risk_fallbacks = {prefix: sorted(commands) for prefix, commands in sorted(fallbacks.items())}
 
-    def _natives(self) -> list[tuple[Any, Callable]]:
-        """(component, tool) for each native tool this endpoint offers, in registration order. The monitor endpoint
-        offers none that acts, whatever component offers it."""
-        found: list[tuple[Any, Callable]] = []
+    def _natives(self) -> list[tuple[Any, Callable, ToolDescriptor]]:
+        """(component, tool, descriptor) for each native tool this endpoint offers, in registration order. The monitor
+        endpoint offers none that acts, whatever component offers it."""
+        from asyncroscopy.mcp.agent_tools import CALL_TOOL
+
+        found: list[tuple[Any, Callable, ToolDescriptor]] = []
         for component in self.components:
-            found += [(component, t) for t in component.natives()
-                      if self.endpoint_role != "monitor" or not describe_native(getattr(t, "__name__", getattr(t, "name", ""))).acts]
-            if component is self.data:
-                found.append((self, self.list_devices))
-        return found
+            for t in component.natives() + ([self.list_devices] if component is self.data else []):
+                name = getattr(t, "__name__", getattr(t, "name", ""))
+                found.append((component, t, describe_native(name, operator_only=name in getattr(component, "operator_only_natives", ()))))
+        # call_tool acts when a tool it can reach acts (the device tools and the other natives, less those hidden from it).
+        hidden = self.discovery.hidden_from_models()
+        reached = [t for t in self.descriptors.values() if t.name not in hidden] + [d for _c, _t, d in found if d.name not in hidden]
+        found = [(c, t, replace(d, acts=any(r.acts for r in reached)) if d.name == CALL_TOOL else d) for c, t, d in found]
+        return [(c, t, d) for c, t, d in found if self.endpoint_role != "monitor" or not d.acts]
 
     def setup(self, print_summary: bool = True) -> None:
         """Discover the devices, decide what each command is, and add every tool to the MCP instance."""
@@ -687,11 +737,11 @@ class MCPServer:
         if self.trace is not None and "simulated" not in self.trace.defaults and self.devices:
             self.trace.defaults["simulated"] = self.stack_simulated()
         natives = self._natives()
-        self.native_names = {getattr(t, "__name__", getattr(t, "name", "")) for _c, t in natives}
-        for component, native_tool in natives:
-            name = getattr(native_tool, "__name__", getattr(native_tool, "name", ""))
+        self.native_names = {d.name for _c, _t, d in natives}
+        for component, native_tool, descriptor in natives:
+            name = descriptor.name
             description = getattr(component, "description_of", lambda _n: None)(name)
-            self.descriptors[name] = describe_native(name, operator_only=name in getattr(component, "operator_only_natives", ()))
+            self.descriptors[name] = descriptor
             added = self.mcp.add_tool(Tool.from_function(native_tool, description=description, annotations=_annotations(self.descriptors[name].acts)))
             if isinstance(added, Tool):
                 self.registered[added.name] = added
@@ -774,6 +824,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--job-limits-json", default="{}", help='{"max_duration_s": ..., "max_dose_e_per_a2": ...}: run_job refuses plans over these.')
     parser.add_argument("--argument-hints-json", default="{}", help='{"Class.command" glob: {"args": [...]}}: args for commands whose device declares none.')
     parser.add_argument("--beam-path-json", default="", help='{"state_command", "blocked_when"}: what blocks an acquisition; empty: the defaults.')
+    parser.add_argument("--command-timeout-s", type=float, default=None, help="How long one device command may take; default: COMMAND_TIMEOUT_MILLIS.")
     parser.add_argument("--allow-remote-bind", action="store_true", help="Bind 0.0.0.0 even when the stack is not simulated; otherwise such a stack binds 127.0.0.1.")
     parser.add_argument("--auth-json", default="", help="The MCP config's auth section (bearer-token verification); empty: none.")
     parser.add_argument("--allowed-hosts-json", default="[]", help="Hosts besides the bind host and this computer that requests may name in Host or Origin.")
@@ -861,6 +912,7 @@ def main(argv: list[str] | None = None) -> int:
         auto_routine=json.loads(args.auto_routine_json) if args.auto_routine_json else None, agent_profile=args.agent_profile or None,
         permissions_file=args.permissions_file or None, approval_ttl_s=args.approval_ttl_s,
         argument_hints=json.loads(args.argument_hints_json), beam_path=json.loads(args.beam_path_json) if args.beam_path_json else None,
+        command_timeout_s=args.command_timeout_s,
     )
     if args.transport == "streamable-http":
         print(f"Starting {args.name} at http://{args.http_host}:{args.http_port}/mcp for Tango DB {args.tango_host}:{args.tango_port}", flush=True)

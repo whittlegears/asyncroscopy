@@ -56,6 +56,9 @@ mcp:
   # The stack's checks before a device call (argument words for older servers, a blocked beam path), shared by every
   # endpoint of the stack.
   preconditions: configs/preconditions/spectra300.yaml
+  # How long one device command may take, in seconds (default 30). A slow scanned image on the microscope takes over
+  # 40 s. A client that allows less time per request than this sees its own timeout first.
+  command_timeout_s: 120
   # Bearer tokens from the facility's token service (docs/Operation/remote_access.md). Required before this
   # hardware endpoint binds beyond 127.0.0.1; run_mcp.py refuses to start it otherwise.
   # auth:

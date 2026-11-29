@@ -11,6 +11,16 @@ argument_hints:
   AutoScriptMicroscope.set_column_valves: {args: [{name: state, enum: [open, close]}]}
   # Upstream 06937bd auto_script.py:430-436: these words, lowercased by the server; any other word does nothing.
   AutoScriptMicroscope.set_screen: {args: [{name: position, enum: [in, insert, inserted, out, retract, retracted], ignore_case: true}]}
+  # The old servers write any number to scan_field_of_view (06937bd auto_script.py _set_fov; initial-testing edf0d7e
+  # auto_script.py:356), so set_fov(-1) was accepted. These are the software limits this repository's servers apply by
+  # default (asyncroscopy/instruments/scanning_beam.py DEFAULT_MIN_FOV, DEFAULT_MAX_FOV); change them when the
+  # instrument's own limits are known.
+  AutoScriptMicroscope.set_fov: {args: [{name: fov, units: m, min: 1.0e-9, max: 1.0e-4}]}
+  # The old AutoScriptSTAGE._write_position (06937bd and edf0d7e stage_autoscript.py) keeps a NaN tilt in place but
+  # sends a NaN x, y or z to absolute_move. Stage ranges are not known here, so only finite x, y, z are required.
+  AutoScriptMicroscope.move_stage: {args: [{name: position, elements: [x, y, z, alpha, beta], units: [m, m, m, deg, deg], finite: [true, true, true, false, false]}]}
+  # Not here: EELS.set_eels_dispersion. Its valid indices come from the EELS server (get_available_dispersions), and
+  # nothing in the old code or this repository gives them. Add {args: [{enum: [...]}]} once a person reads them.
 
 # Every endpoint refuses an acquisition (an acquire.* tool) while a state reading says the beam path is blocked: every
 # frame would be detector noise. A device with state_command is read for its own acquisitions; state_from relates

@@ -14,7 +14,8 @@ agent server, a command line), so the turn is kept here, on the endpoint every o
 * A holder that stops renewing (its process died) loses the turn when its lease ends, and a queued run that stops
   asking loses its place, so neither blocks the line for long.
 
-A run is known by the run id its calls carry (the ``X-Asyncroscopy-Run`` header). With no turn held, nothing here
+A run is known by the run id its calls carry (the ``X-Asyncroscopy-Run`` header); a client without the header is known
+by its MCP session (``MCPServer.client_scope``). With no turn held, nothing here
 changes: an agent calls tools as before. The turn lives in this endpoint's process, so the operator endpoint, a
 separate process for a person, is not bound by it.
 """
@@ -127,7 +128,8 @@ class TurnGuard(Interceptor):
 
     def before_call(self, call: Call) -> Any:
         holder = self.queue.holder()
-        if holder is None or (call.run and call.run == holder["run"]):
+        owner = call.scope or call.run
+        if holder is None or (owner and owner == holder["run"]):
             return None
         what = f" ({holder['what']})" if holder.get("what") else ""
         raise ToolError(json.dumps({
@@ -147,10 +149,13 @@ class Turns:
         return [] if self.server.endpoint_role == "monitor" else [self.take_turn, self.give_turn, self.turn_status]
 
     def _run(self) -> str:
-        run = self.server.run_id()
+        # The turn belongs to the run (X-Asyncroscopy-Run), else to the MCP session, so a client without the header
+        # (the GUI) holds it for its own later calls. A client that nothing identifies from call to call gets no turn:
+        # its later calls could not be told apart from another client's.
+        run = self.server.client_scope()
         if not run:
-            raise ToolError("take_turn and give_turn need a run id: send the X-Asyncroscopy-Run header with every call of the run "
-                            "(asyncroscopy.agents.config.AgentConfig does)")
+            raise ToolError("take_turn and give_turn need to know the client from call to call: send the X-Asyncroscopy-Run "
+                            "header with every call of the run, or keep one MCP session (or a bearer token) for all of them")
         return run
 
     def _trace(self, action: str, started: float, **fields: Any) -> None:
