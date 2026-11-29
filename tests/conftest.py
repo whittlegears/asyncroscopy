@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 import numpy as np
+import yaml
 import tango
 
 # The DATA device must never reach a developer's running Tiled, which by default is at
@@ -132,10 +133,19 @@ MAPPING_TWIN_PROPERTIES = {
     "time_scale": 0.0,
 }
 
-# Every instrument parameter measured on the Spectra 300 (its profile has a measured date), for the live twin.
-SPECTRA300_MEASURED = {name: float(entry["value"]) for name, entry in instrument_profile.load(
-    Path(__file__).resolve().parents[1] / "configs" / "profiles" / "spectra300.yaml")["parameters"].items()
-    if entry.get("measured") and entry.get("device", "instrument") == "instrument"}
+def live_twin_properties() -> dict:
+    """The Spectra 300 of 2026-11-28 under the 06937bd server: the old-server config's own properties, and the dark
+    level and read noise recorded in the profile (measured, not applied there: the gain is not measured)."""
+    root = Path(__file__).resolve().parents[1]
+    config, profile = root / "configs" / "digital_twin_old_server.yaml", root / "configs" / "profiles" / "spectra300.yaml"
+    try:
+        properties = dict(yaml.safe_load(config.read_text(encoding="utf-8"))["instrument"]["properties"])
+        recorded = instrument_profile.load(profile)["measured_not_applied"]
+        properties.update({name: float(recorded[name]["value"]) for name in ("detector_offset", "detector_read_noise")})
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"the live test twin is built from {config} and {profile}: {type(exc).__name__}: {exc}") from exc
+    return properties
+
 
 DRIFT_TWIN_PROPERTIES = {
     **MAPPING_TWIN_PROPERTIES,
@@ -431,10 +441,8 @@ def tango_ctx(data_save_dir: Path, ground_truth_dir: Path, job_dir: Path) -> Ite
                         "acquisition_save_directory": prop_path(data_save_dir),
                         "ground_truth_directory": prop_path(ground_truth_dir),
                         "sample_particle_count": 20,
-                        **SPECTRA300_MEASURED,
-                        "frame_metadata": False,
-                        "strict_words": False,
-                        "serve_action_hints": False,
+                        "support_thickness": 1e-8,  # a film under the beam, so open valves give a signal
+                        **live_twin_properties(),
                     },
                 },
                 {

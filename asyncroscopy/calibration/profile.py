@@ -33,6 +33,10 @@ Turn a profile into a stack config that starts from an existing one (its ``exten
     uv run python -m asyncroscopy.calibration.profile configs/profiles/spectra300.yaml --out configs/local/twin_spectra300.yaml
     uv run python -m asyncroscopy.calibration.profile configs/profiles/spectra300.yaml --draw 7 --across --out configs/local/twin_draw7.yaml
 
+A profile may also hold ``measured_not_applied``: entries in the same form, measured on this instrument but not made
+twin properties, because the twin cannot use them correctly yet (each says why in ``not_applied``). ``load`` checks
+them; ``twin_properties`` never reads them.
+
 The calibration scripts write what they measure into a profile with ``--profile``, and the trace logger's summary
 does the same (``asyncroscopy.calibration.trace_logger``).
 """
@@ -66,6 +70,9 @@ def load(path: str | Path) -> dict:
             problems.append(f"{name}: range must be [low, high]")
         if entry.get("sigma", 0) < 0:
             problems.append(f"{name}: sigma must be >= 0")
+    for name, entry in (profile.get("measured_not_applied") or {}).items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("value"), (int, float)) or not entry.get("not_applied"):
+            problems.append(f"measured_not_applied.{name}: needs a numeric value and a not_applied reason")
     if problems:
         raise ValueError(f"{path}: " + "; ".join(problems))
     profile.setdefault("parameters", {})
@@ -101,9 +108,12 @@ def unmeasured(profile: dict) -> list[str]:
 
 
 def _draw(entry: dict, rng: np.random.Generator, across: bool) -> float:
-    """One parameter's value: from its range (``across``) or from value +/- sigma, kept inside the range."""
+    """One parameter's value: from its range (``across``) or from value +/- sigma, kept inside the range. With
+    ``across`` a parameter with no range keeps its value: one instrument's sigma says nothing about other instruments."""
     low, high = entry.get("range", (-np.inf, np.inf))
-    if across and "range" in entry:
+    if across and "range" not in entry:
+        return float(entry["value"])
+    if across:
         # Ranges that span more than a decade are drawn evenly in the logarithm, so small values are as likely as large ones.
         if low > 0 and high / low > 10:
             return float(np.exp(rng.uniform(np.log(low), np.log(high))))
@@ -115,7 +125,7 @@ def twin_properties(profile: dict, rng: np.random.Generator | None = None, acros
     """The profile as twin properties, per device: ``{"instrument": {...}, "stage": {...}}``.
 
     Without ``rng`` every parameter is its ``value``. With ``rng`` each is drawn: from value +/- sigma, or, with
-    ``across``, from its range (a parameter with no range falls back to value +/- sigma).
+    ``across``, from its range (a parameter with no range keeps its value).
     """
     properties: dict[str, dict[str, float]] = {device: {} for device in DEVICES}
     for name, entry in profile["parameters"].items():
@@ -157,6 +167,11 @@ def main() -> None:
         print(f"{note}{how}\n{text}", end="")
     if missing:
         print(f"# not measured yet: {', '.join(missing)}")
+    if profile.get("measured_not_applied"):
+        print(f"# measured, not applied: {', '.join(profile['measured_not_applied'])}")
+    if args.across:
+        kept = [name for name, entry in profile["parameters"].items() if "range" not in entry]
+        print(f"# no range, kept at their value: {', '.join(kept) or 'none'}")
 
 
 if __name__ == "__main__":

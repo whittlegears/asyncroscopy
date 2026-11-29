@@ -47,9 +47,12 @@ The AutoScript backend reports `column_valves` but not `screen` yet, so on the i
 
 | Property (`false` as 06937bd) | What 06937bd does | Seen |
 | :-- | :-- | :-- |
-| `frame_metadata` | Saved images record no stage position, pixel size or image shift. | 61 of 61 images, two map runs |
+| `frame_metadata` | Saved images have no asyncroscopy frame keys (`stage_reported_m`, `pixel_size_m`, `image_shift_m`). They have the AutoScript metadata flattened into text attrs, a repeated tag with a suffix: stage `X_95`/`Y_96`, beam shift `X_79`/`Y_80`, pixel size `X_219`/`Y_220`, field of view `X_73`/`Y_74`, `DwellTime`. The twin writes these. | 61 of 61 images, two map runs; the tags on the 30 exported tiles |
 | `strict_words` | `set_column_valves` acts only on `open` and `close`; any other word gives no error and the valves stay. The current twin refuses it, as AutoScript does now. | `"Open"`, n = 1 |
 | `serve_action_hints` | No `action_hints`. The twin keeps only its own operator-only marks, so agents still do not get the truth. | From the code; not seen on the instrument |
+| `image_shift_frame_*` | In STEM, `set_image_shift` sets the `beam_shift` deflector. Its frame, fitted on the real 4 x 4 map: x reversed, turned 11.8 degrees, det -0.965. | One map (n = 1) |
+
+Not modelled: 06937bd `_set_screen` ignores an unknown word, `_set_image_shift` logs an error and does not raise, and `get_parameters` has no `screen` key.
 
 ### What it does not model
 
@@ -95,7 +98,14 @@ uv run python -m asyncroscopy.calibration.profile configs/profiles/spectra300.ya
 
 A profile gives three twins. Every parameter at its value is the twin of this instrument. `--draw SEED` draws each from its value and sigma: a twin that might be this instrument, for seeing how much the uncertainty matters. `--draw SEED --across` draws each from its range: a twin of some instrument of this kind, for training a model that must not depend on one microscope.
 
-In the shipped Spectra 300 profile only `detector_offset` and `detector_read_noise` (three dark frames, valves closed) and the four `image_shift_frame_*` (one 4 x 4 image-shift map: x reversed, turned 11.8 degrees, det -0.965) are measured, on 2026-11-28; each entry gives its source and `n`. A map that takes the image shift as the identity places the tiles of that twin wrongly, as it did on the instrument. The detector gain is not measured. The other values are the mapping config's and their ranges are rough guesses.
+The shipped Spectra 300 profile has no applied parameter measured yet; its values are the mapping config's and its ranges are rough guesses. What was measured on 2026-11-28 is under `measured_not_applied`, each entry with its source, `n` and why it is not applied:
+
+- `detector_offset` 422.4 and `detector_read_noise` 4.17 counts (three dark frames, valves closed). Not applied: the gain (counts per electron, and the fraction of the beam the detector collects) is not measured. At gain 1 the open-valve signal is 0.35 of this noise on the live test twin (1 us dwell, 10 nm carbon film); on the instrument the median signal was about 650 times it ((3152 - 422) / 4.17).
+- `image_shift_frame_*` (one 4 x 4 map) for the `beam_shift` deflector that the 06937bd server sets. Not applied: the current AutoScript backend uses the `image_shift` deflector by default (`stem_shift_deflector`), which is not measured. `configs/digital_twin_old_server.yaml` applies it.
+
+The frame maps the image shift to the image's own pixels, at the scan rotation set that day; the twin applies it on the sample, so it holds only at `scan_rotation_deg` 0. The stage-to-image frame is not measured.
+
+With `--draw SEED --across`, a parameter with no `range` keeps its value: one instrument's sigma says nothing of other instruments.
 
 ## The stage device
 
@@ -120,7 +130,7 @@ All new effects default to off, so `configs/DigitalTwin.yaml` behaves like an id
 | Focus | `focus_offset_m`, `astigmatism_offset_a_m/b_m`, `focus_drift_m`, `astigmatism_drift_m`, `autofocus_residual_m`, `autofocus_frames` |
 | Optics | `acceleration_voltage`, `convergence_angle_mrad`, `probe_current_pa` (reported as the measured `beam_current_pa`), `haadf_z_exponent`, `haadf_scattering_scale`, `atomic_pixel_threshold` |
 | Detector | `detector_gain`, `detector_offset`, `detector_read_noise`, `detector_gain_drift` (fraction), `detector_offset_drift` (counts) |
-| Scan | `scan_flyback_time`, `scan_line_jitter_px`, `scan_rotation_deg`, `scan_shear`, `scan_flyback_compression`, `fov_scale_error`, and the hidden image-shift frame `image_shift_frame_xx/xy/yx/yy` (the field moves by that matrix times the shift; identity by default) |
+| Scan | `scan_flyback_time`, `scan_line_jitter_px`, `scan_rotation_deg`, `scan_shear`, `scan_flyback_compression`, `fov_scale_error`, and the hidden image-shift frame `image_shift_frame_xx/xy/yx/yy` (the field moves by that matrix times the shift; identity by default; measured only for 06937bd's `beam_shift`) |
 | Stage (properties of the `DigitalTwinSTAGE` device, under `devices: stage:`) | `stage_move_noise_std`, `stage_bias_x/y`, `stage_reported_noise_std`, `stage_backlash_x/y`, `stage_speed`, `stage_move_overhead`, `stage_settle_drift`, `stage_settle_tau`, `drift_rate_per_min`, `drift_random_walk`, and the travel limits `x_limits_m`, `y_limits_m`, `z_limits_m` |
 | Time | `time_scale` |
 | EDS | `eds_fwhm_mn_ka`, `eds_solid_angle`, `eds_dead_time`, `eds_channels`, `eds_energy_max` |

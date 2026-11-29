@@ -53,8 +53,18 @@ from asyncroscopy.utils.commands import action_hints_attribute
 
 __all__ = ["DEFAULT_ACQUISITION_DIR", "DigitalTwin"]
 
-# What an image records about where it was taken. The 06937bd server saved none of these (2026-11-28, 61 images).
+# What an image records about where it was taken. The 06937bd server saves none of these keys (2026-11-28, 61 images);
+# it saves the vendor's own tags instead (VENDOR_FRAME_KEYS).
 FRAME_POSITION_KEYS = ("stage_commanded_m", "stage_reported_m", "image_shift_m", "pixel_size_m")
+# The frame's tags in the 06937bd files, as read on the 30 real tiles of 2026-11-28 (tiles.json metadata), in metres
+# and seconds. The suffix of a repeated tag is the count of attrs before it, so it holds only for that metadata layout.
+VENDOR_FRAME_KEYS = {
+    "stage": ("X_95", "Y_96"),
+    "beam_shift": ("X_79", "Y_80"),
+    "pixel_size": ("X_219", "Y_220"),
+    "field_of_view": ("X_73", "Y_74"),
+    "dwell": ("DwellTime",),
+}
 
 
 def _prop(dtype, default, doc):
@@ -97,7 +107,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     cold_start = _prop(bool, False, "Start as an instrument is found: column valves closed and the beam current not yet measured.")
     # The older device server (upstream asyncroscopy 06937bd) that ran on the Spectra 300 on 2026-11-28. Each property
     # is one behaviour seen there; the defaults are the current server. configs/digital_twin_old_server.yaml sets all three.
-    frame_metadata = _prop(bool, True, "Save where each image was taken (stage, image shift, pixel size). False: as 06937bd, none of them.")
+    frame_metadata = _prop(bool, True, "Save where each image was taken as asyncroscopy keys. False: as 06937bd, as AutoScript tags with suffixes.")
     strict_words = _prop(bool, True, "Refuse a column-valve word other than 'open' or 'close'. False: as 06937bd, accept it and do nothing.")
     serve_action_hints = _prop(bool, True, "Serve action_hints. False: as 06937bd, none; only the twin's own operator-only commands stay marked.")
     action_hints = action_hints_attribute(extra=lambda device: device.argument_hints(), served=lambda device, hints: device._served_hints(hints))
@@ -123,7 +133,9 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
     scan_flyback_compression = _prop(float, 0.0, "Left-edge compression after flyback (fraction).")
     fov_scale_error = _prop(float, 0.0, "Field-of-view calibration error (fraction).")
     # Hidden: an image shift s moves the field on the sample by [[xx, xy], [yx, yy]] @ s. The identity is a deflector
-    # aligned with the stage axes. image_shift_to_stage is the operator's own measurement of this matrix.
+    # aligned with the stage axes. Measured only for the beam_shift deflector that the 06937bd server sets in STEM
+    # (profile measured_not_applied; configs/digital_twin_old_server.yaml), at scan rotation as set that day; the
+    # current backend's image_shift deflector is not measured. image_shift_to_stage is the operator's own calibration.
     image_shift_frame_xx = _prop(float, 1.0, "Field move along x per metre of image shift x (hidden).")
     image_shift_frame_xy = _prop(float, 0.0, "Field move along x per metre of image shift y (hidden).")
     image_shift_frame_yx = _prop(float, 0.0, "Field move along y per metre of image shift x (hidden).")
@@ -301,6 +313,22 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
             return
         self._column_valves_open = state == "open"
 
+    def _vendor_frame_attrs(self, record: dict, pixel_m: float) -> dict:
+        """What 06937bd saves with an image: the AutoScript metadata XML flattened into attrs, a repeated tag getting
+        the suffix _<attrs so far> (its data_writer.save_acquisition_hdf5), all values text. Only the frame's tags, with
+        the suffixes the real tiles of 2026-11-28 carry (VENDOR_FRAME_KEYS), and the twin's acquisition_index."""
+        values = {
+            "stage": record["reported_m"][:2],
+            "beam_shift": self._image_shift.tolist(),  # 06937bd sets beam_shift for set_image_shift in STEM
+            "pixel_size": [pixel_m, pixel_m],
+            "field_of_view": [record["fov_m"], record["fov_m"]],
+            "dwell": [record["dwell_s"]],
+        }
+        attrs = {"acquisition_index": record["index"]}
+        for what, keys in VENDOR_FRAME_KEYS.items():
+            attrs.update({key: f"{float(value):.9g}" for key, value in zip(keys, values[what])})
+        return attrs
+
     def _served_hints(self, hints: dict[str, dict]) -> dict[str, dict]:
         """The action_hints this twin serves. As 06937bd: none, but the twin's operator-only commands (which 06937bd
         does not have) stay marked, so agents still do not get the truth."""
@@ -466,7 +494,7 @@ class DigitalTwin(ScanningBeamTwin, ElectronMicroscopeTwin):
             "axes": "rows=+y, columns=+x",
         }
         if not bool(self.frame_metadata):
-            attrs = {k: v for k, v in attrs.items() if k not in FRAME_POSITION_KEYS}
+            attrs = self._vendor_frame_attrs(record, frame["pixel_m"])
         return save_acquisition(
             self,
             self._detector_proxies.get("data"),

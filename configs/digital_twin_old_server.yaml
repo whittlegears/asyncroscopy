@@ -3,17 +3,30 @@
 #
 #   uv run startup_scripts/run_servers.py --yaml configs/digital_twin_old_server.yaml
 #
-# What was seen there (validate_27nov/live_20261128/MEASUREMENTS.md, and the code at 06937bd):
-# - 61 of 61 saved images (two map runs) recorded no stage position, pixel size or image shift;
-# - set_column_valves("Open") gave no error and the valves stayed closed (n = 1; auto_script.py:400-408 at 06937bd
-#   acts only on "open" and "close" and prints for any other word);
-# - 06937bd has no action_hints attribute (from the code; not observed on the instrument).
-# The physics is digital_twin_mapping.yaml's; this file changes only what the server does.
+# Modelled (validate_27nov/live_20261128/MEASUREMENTS.md, and the code at 06937bd):
+# - frame_metadata: 61 of 61 saved images (two map runs) had no asyncroscopy frame keys (stage_reported_m,
+#   pixel_size_m, image_shift_m). The 30 exported tiles (tiles.json) carry the AutoScript metadata flattened into
+#   attrs, repeated tags with suffixes (06937bd data_writer.save_acquisition_hdf5): stage X_95/Y_96, beam shift
+#   X_79/Y_80, pixel size X_219/Y_220, field of view X_73/Y_74, DwellTime, all text. The twin writes these.
+# - strict_words: set_column_valves("Open") gave no error and the valves stayed closed (n = 1; 06937bd
+#   auto_script.py _set_column_valves acts only on "open" and "close" and prints for any other word).
+# - serve_action_hints: 06937bd has no action_hints attribute (from the code; not observed on the instrument).
+# - image_shift_frame_*: in STEM 06937bd sets the beam_shift deflector for set_image_shift. Its frame, fitted on the
+#   real 4 x 4 map: configs/profiles/spectra300.yaml, measured_not_applied (tests check these values equal it).
+# Not modelled (06937bd code):
+# - _set_screen ignores an unknown word (no error); the twin refuses it.
+# - _set_image_shift catches every error and only logs it, so a refused shift looks done; the twin raises.
+# - get_parameters has no screen key; the twin reports one.
+# The physics is digital_twin_mapping.yaml's otherwise.
 extends: digital_twin_mapping.yaml
 
 instrument:
-  description: "Mapping digital twin as the 06937bd device server: no frame metadata, valve words not checked, no action_hints"
+  description: "Mapping digital twin as the 06937bd device server: vendor frame tags, valve words not checked, no action_hints, beam_shift frame"
   properties:
     frame_metadata: false
     strict_words: false
     serve_action_hints: false
+    image_shift_frame_xx: -0.978048
+    image_shift_frame_xy: -0.156993
+    image_shift_frame_yx: -0.244691
+    image_shift_frame_yy: 0.947082
