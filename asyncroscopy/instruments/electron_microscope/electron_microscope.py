@@ -211,7 +211,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         proxy = self._detector_proxies.get("eds")
         if proxy is None:
             tango.Except.throw_exception(UNKNOWN_DETECTOR, f"No spectrum detector named 'eds'. Spectrum detectors here: {self._spectrum_detector_names()}.", 'acquire_spectrum_image()')
-        return self._acquire_spectrum_image(points, proxy.exposure_time)
+        return self.remember_frame(self._acquire_spectrum_image(points, proxy.exposure_time), [0.0, 0.0, 1.0, 1.0], points)  # it scans the whole field
 
     @command(dtype_out=str, risk="high", role="acquire.other", routine=True)
     @hardware_call(acquires=True)
@@ -219,7 +219,7 @@ class ElectronMicroscope(ScanningBeamInstrument):
         """Trigger an advanced 4D scanned data acquisition with the Ceta camera."""
         scan = self._detector_proxies.get('scan')
         region = list(check_scan(scan.imsize, scan.dwell_time, list(scan.scan_region)))  # refused here, before the instrument
-        return self._acquire_scanned_data_advanced(scan.imsize, scan.dwell_time, 'BM-Ceta', region)
+        return self.remember_frame(self._acquire_scanned_data_advanced(scan.imsize, scan.dwell_time, 'BM-Ceta', region), region, scan.imsize)
 
     @command(dtype_out=str, risk="high", role="acquire.image")
     @hardware_call(acquires=True)

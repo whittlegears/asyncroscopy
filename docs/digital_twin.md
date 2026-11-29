@@ -145,7 +145,7 @@ Each acquisition's record is appended to `<ground_truth_directory>/<device>_acqu
 - `move_stage([x, y, z, alpha, beta])` (x/y/z metres, alpha/beta degrees), `get_stage()` (reported position)
 - `set_fov(fov)`, `get_fov()`, `set_defocus(defocus)`, `get_defocus()`, `set_stigmator([a, b])`, `get_stigmator()` (metres of A1)
 - `acquire_scanned_image(["haadf", "bf"])`: one scan, one image per detector; honours the SCAN device's `scan_region`
-- `place_beam([x, y])` (fractions of the field of view), `acquire_spectrum("eds")`
+- `place_beam([x, y])` (fractions of the last image), `acquire_spectrum("eds")`
 - `get_parameters()`: status JSON including simulated time; the attributes `beam_current_pa`, `beam_current_source` and `stage_moving` say the same for a client that reads attributes
 - `export_ground_truth()`: see above
 

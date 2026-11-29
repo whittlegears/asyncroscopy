@@ -12,6 +12,9 @@ from collections.abc import Sequence
 import numpy as np
 
 EDGE_TOLERANCE_M = 1e-12
+# The 1-sigma stage position error used when neither the caller nor the STAGE device gives one; it suits a typical TEM
+# stage. The Mapper bounds its stitching search with it, and place_beam's frame check takes read-back jitter below it as no move.
+DEFAULT_STAGE_SIGMA_M = 5e-8
 
 
 def grid_axes(box: list[float], fov: float, overlap: float, limit: int | None = None, fov_y: float | None = None) -> tuple[np.ndarray, np.ndarray]:

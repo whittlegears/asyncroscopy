@@ -144,7 +144,7 @@ async def _spectrum_at(ctx: BlockContext, args: dict, previous: dict | None) -> 
     if not isinstance(arguments, dict):
         raise BlockFailed(f"arguments must be a mapping of the tool's arguments, not {str(arguments)[:200]}")
     try:
-        await ctx.call("*_place_beam_at", {"position": [x, y]})
+        await ctx.call("*_place_beam_at", {"position": [x, y]})  # place first, so the beam does not dwell where it was
         await ctx.call("*_unblank_beam")
         result = await ctx.call(str(args["tool"]), arguments)
     finally:

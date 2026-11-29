@@ -52,7 +52,10 @@ MAX_LISTED = 200  # datasets walked inside one container
 MAX_GROUPS = 40  # entries listed per level of a container
 MAX_DEPTH = 3
 MAX_PEAKS = 8
-PEAK_SIGMA = 5.0  # a peak's counts within its FWHM must stand this many sigmas above the background
+# A peak's counts within its FWHM must stand this many sigmas above the background. This is a decision threshold
+# (Currie's critical level L_C, with a stricter z than his 1.645), not his detection limit L_D = 2.71 + 4.65 sqrt(B)
+# for a paired blank (3.29 sigma_0): a line with net counts at the threshold is found only about half the time.
+PEAK_SIGMA = 5.0
 MAX_STRINGS = 50
 IMAGE_GROUPS = ("image", "tiles", "channels")  # looked at first, so a run's pictures come before its spectra
 SPECTRUM_GROUPS = ("spectrum_image", "spectrum", "spectra")

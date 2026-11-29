@@ -28,7 +28,7 @@ finds nothing either, say so. Any other failure: say where and why, in its words
 
 Only when `run_workflow` is not among your tools, do the same steps yourself: `<Microscope>_set_fov` 3e-7,
 unblank, `<Microscope>_acquire_scanned_image` with HAADF, blank, `find_features` with `{"image": <key>, "n": 1}`,
-unblank, `<Microscope>_place_beam_at` the feature's `[x_m, y_m]`, `<Microscope>_acquire_spectrum` with EDS, blank,
+`<Microscope>_place_beam_at` the feature's `[x_m, y_m]`, unblank, `<Microscope>_acquire_spectrum` with EDS, blank,
 then `view_data` on the spectrum as text.
 
 ## A closer image of a feature

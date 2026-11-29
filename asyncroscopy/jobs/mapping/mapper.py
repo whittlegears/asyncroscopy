@@ -41,14 +41,13 @@ from tango.server import device_property
 from asyncroscopy.contracts import ENVELOPE_VERSION
 from asyncroscopy.data.record import current_sample, record_fields
 from asyncroscopy.jobs.job_device import JobDevice, done_count
-from asyncroscopy.routines.grid import EDGE_TOLERANCE_M, inside_box
+from asyncroscopy.routines.grid import DEFAULT_STAGE_SIGMA_M, EDGE_TOLERANCE_M, inside_box
 
 from . import live_drift, plan as plans
 from .pipeline import DRY_RUN_SKIPPED, Pipeline
 from .profile import PROFILES, SUMMARY_KEYS_SHOWN, InstrumentProfile, MapContext, MapSettings, Setting
 from .run_file import RunFile, job_trace_events
 
-DEFAULT_STAGE_SIGMA_M = 5e-8  # used when neither the Mapper nor the STAGE gives one, and suits a typical TEM stage
 
 
 
