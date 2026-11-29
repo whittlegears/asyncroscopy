@@ -163,7 +163,7 @@ class TestToolCalls:
     def test_a_high_risk_command_runs_and_is_traced(self, server_factory, tmp_path):
         server = server_factory()
         wrapper = server._create_wrapper(lambda arg: f"moved {arg}", cmd_info(), "move_stage", "DigitalTwin")
-        assert wrapper("here") == "moved here"
+        assert wrapper("here").structured_content == {"result": "moved here"}  # a stage move says it is not read back
         event = json.loads((tmp_path / "trace_agent.jsonl").read_text().splitlines()[-1])
         validate(event, "trace_event")
         assert event["action"] == "DigitalTwin_move_stage" and event["ok"]

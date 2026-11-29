@@ -107,6 +107,15 @@ class MCPConfig:
     permissions_file: str = ''
     approval_ttl_s: float = default_approval_ttl_s
     job_limits: dict[str, float] = field(default_factory=dict)
+    # From the stack's preconditions file (mcp.preconditions), which every endpoint of the stack names:
+    # argument_hints {"Class.command" or tool-name glob: {"args": [...]}} for commands whose device declares no args, and
+    # beam_path {"state_command", "state_from", "blocked_when"}, checked before each acquisition (None: the packaged defaults).
+    argument_hints: dict[str, dict] = field(default_factory=dict)
+    beam_path: dict | None = None
+    # mcp.command_timeout_s: how long one device command may take. None means the server's default (COMMAND_TIMEOUT_MILLIS).
+    command_timeout_s: float | None = None
+    # mcp.never: {class or "*": [command names or globs]} that no endpoint runs (an older config's blocked_functions).
+    never: dict[str, list[str]] = field(default_factory=dict)
     # http_host 0.0.0.0 on a stack that is not simulated binds 127.0.0.1 unless this is true. The devices' simulated property says which it is.
     allow_remote_bind: bool = False
     # Bearer-token verification by the facility's token service. None means no token check. See docs/Operation/remote_access.md.
@@ -166,6 +175,61 @@ def _operator_port(mcp: dict, path) -> int | None:
     return port
 
 
+def _command_timeout(mcp: dict, path) -> float | None:
+    """mcp.command_timeout_s as a number of seconds over 0; None when the config does not give it."""
+    value = mcp.get('command_timeout_s')
+    if value in (None, ''):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if not seconds > 0:
+        raise ConfigError([f'{path}: mcp.command_timeout_s must be a number of seconds over 0, got {value!r}'])
+    return seconds
+
+
+def _preconditions(mcp: dict, path) -> dict:
+    """argument_hints and beam_path from the file mcp.preconditions names (relative paths from the project directory),
+    so every endpoint of one stack reads the same ones; none named: no hints and the packaged beam-path defaults."""
+    if 'argument_hints' in mcp or 'beam_path' in mcp:
+        raise ConfigError([f'{path}: argument_hints and beam_path go in the file mcp.preconditions names, shared by every endpoint of the stack'])
+    name = mcp.get('preconditions')
+    if not name:
+        return {'argument_hints': {}, 'beam_path': None}
+    file = Path(name) if Path(name).is_absolute() else PROJECT_DIR / name
+    try:
+        raw = yaml.safe_load(file.read_text(encoding='utf-8')) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise ConfigError([f'{path}: mcp.preconditions {name}: {exc}']) from exc
+    if not isinstance(raw, dict) or set(raw) - {'argument_hints', 'beam_path'}:
+        raise ConfigError([f'{path}: mcp.preconditions {name} takes argument_hints and beam_path, got {sorted(raw) if isinstance(raw, dict) else raw!r}'])
+    return {'argument_hints': dict(raw.get('argument_hints') or {}), 'beam_path': raw.get('beam_path')}
+
+
+def _translate_old_keys(mcp: dict, path) -> None:
+    """Read the keys of an older MCP config in their new places, with a warning, so its YAML still starts:
+    mcp.blocked_functions (never run) goes into mcp.never, and mcp.analysis_url into mcp.urls.analysis."""
+    blocked = mcp.pop('blocked_functions', None)
+    if blocked:
+        if not isinstance(blocked, dict) or not all(isinstance(v, list) for v in blocked.values()):
+            raise ConfigError([f'{path}: mcp.blocked_functions must map a class (or "*") to a list of command names'])
+        never = {str(k): [str(c) for c in v] for k, v in (mcp.get('never') or {}).items()}
+        for dev_class, commands in blocked.items():
+            never[str(dev_class)] = list(dict.fromkeys(never.get(str(dev_class), []) + [str(c) for c in commands]))
+        mcp['never'] = never
+        print(f'[config] {path}: mcp.blocked_functions is read as mcp.never (no endpoint runs those commands); '
+              'rename it to mcp.never', file=sys.stderr, flush=True)
+    url = mcp.pop('analysis_url', None)
+    if url:
+        urls = dict(mcp.get('urls') or {})
+        if urls.get('analysis') not in (None, '', url):
+            raise ConfigError([f'{path}: mcp.analysis_url {url!r} and mcp.urls.analysis {urls["analysis"]!r} disagree; keep only urls.analysis'])
+        urls['analysis'] = url
+        mcp['urls'] = urls
+        print(f'[config] {path}: mcp.analysis_url is read as mcp.urls.analysis; move it there', file=sys.stderr, flush=True)
+
+
 def load_config(path: Path) -> Config:
     if not path.exists():
         raise FileNotFoundError(f'Config file not found: {path}')
@@ -175,10 +239,7 @@ def load_config(path: Path) -> Config:
         raise ConfigError([f'{path.name} is not valid YAML: {exc}']) from exc
     raw = fill_placeholders(raw)
     values = read_settings(raw, SETTINGS)
-    if 'blocked_functions' in raw['mcp']:
-        raise ConfigError([f'{path.name}: mcp.blocked_functions is now mcp.needs_approval: what it lists is held for a person, not hidden'])
-    if 'analysis_url' in raw['mcp']:
-        raise ConfigError([f'{path.name}: mcp.analysis_url is now mcp.urls.analysis'])
+    _translate_old_keys(raw['mcp'], path)
     needs_approval = values['mcp.needs_approval'] or {}
     if not all(isinstance(names, list) for names in needs_approval.values()):
         raise ConfigError(['mcp.needs_approval must map a class (or "*") to a list of command names'])
@@ -213,6 +274,9 @@ def load_config(path: Path) -> Config:
             permissions_file=str(mcp.get('permissions_file') or ''),
             approval_ttl_s=float(mcp.get('approval_ttl_s') or default_approval_ttl_s),
             job_limits={str(k): float(v) for k, v in (mcp.get('job_limits') or {}).items() if v not in (None, '')},
+            **_preconditions(mcp, path),
+            command_timeout_s=_command_timeout(mcp, path),
+            never={str(k): [str(c) for c in v] for k, v in (mcp.get('never') or {}).items()},
             allow_remote_bind=mcp.get('allow_remote_bind') is True,
             # A relative public_key_file is read from the project directory. Dev tokens live under outputs/dev_tokens.
             auth=AuthSettings.from_config(mcp.get('auth'), base_dir=PROJECT_DIR),
@@ -319,6 +383,14 @@ def build_command(config: Config) -> list[str]:
         command.extend(['--approval-ttl-s', str(config.mcp.approval_ttl_s)])
     if config.mcp.job_limits:
         command.extend(['--job-limits-json', json.dumps(config.mcp.job_limits)])
+    if config.mcp.argument_hints:
+        command.extend(['--argument-hints-json', json.dumps(config.mcp.argument_hints)])
+    if config.mcp.beam_path is not None:
+        command.extend(['--beam-path-json', json.dumps(config.mcp.beam_path)])
+    if config.mcp.never:
+        command.extend(['--never-json', json.dumps(config.mcp.never)])
+    if config.mcp.command_timeout_s is not None:
+        command.extend(['--command-timeout-s', str(config.mcp.command_timeout_s)])
     if config.mcp.allow_remote_bind:
         command.append('--allow-remote-bind')
     if config.mcp.auth is not None:

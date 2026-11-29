@@ -77,8 +77,11 @@ class Discovery:
             "agent_tools": self.agent_tool_globs(),
             # The tools call_tool runs for this caller; a client resolves call_tool calls to these only.
             "call_tool_reaches": self.call_tool_reaches(),
-            # Devices whose declarations could not be read: only the operator endpoint offers more than State and Status.
-            "devices_without_hints": sorted(p for p, d in server.devices.items() if d.hints_unreadable),
+            # Devices that declare nothing the bridge can read (an older server without action_hints, or hints that could
+            # not be read): their risks, roles and limits come from the name rules and the MCP config.
+            "devices_without_hints": sorted(p for p, d in server.devices.items() if d.hints_unreadable or not d.serves_hints),
+            # Of those, the ones whose hints could not be read: only the operator endpoint offers more than State and Status.
+            "devices_hints_unreadable": sorted(p for p, d in server.devices.items() if d.hints_unreadable),
             "discovery_warnings": list(server.discovery_warnings),
         }
 

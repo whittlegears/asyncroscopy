@@ -18,8 +18,8 @@ from typing import NamedTuple
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
 
 from .blocks import Block, BlockContext, BlockFailed, register_block
-from .shipped_blocks import (DEFAULT_MAX_SHIFT_M, EXPOSE_INPUTS, IF_FAILED_INPUT, SIGNAL_TOOLS, _blank_kept_beam, _expose, _numbers,
-                             _put_back, _saying)
+from .shipped_blocks import (DEFAULT_MAX_SHIFT_M, EXPOSE_INPUTS, IF_FAILED_INPUT, SIGNAL_TOOLS, _blank_kept_beam, _expose, _move_rest,
+                             _numbers, _put_back, _saying, _stage_reading)
 
 # How far from where it should be, as a share of the field of view, the live check looks for a tile's overlap.
 # UNVERIFIED: the match replies of the 2026-11-28 Spectra 300 run were not recorded. Its exported tiles, matched again
@@ -75,7 +75,7 @@ async def _plan_survey(ctx: BlockContext, args: dict, previous: dict | None) -> 
         raise BlockFailed("size_m, fov_m and max_shift_m must be above 0")
     if depth < 0 or zoom <= 1 and depth > 0 or per_side < 0 or every < 0:
         raise BlockFailed("depth, per_side and spectra_every must be 0 or above, and zoom above 1")
-    stage = _numbers(await ctx.call("*_get_stage"), 5, "the stage position")
+    stage = _stage_reading(await ctx.call("*_get_stage"))
     centre = stage[:2]
     if per_side:
         size = fov + (per_side - 1) * fov * (1.0 - overlap)
@@ -237,7 +237,7 @@ class _Visit:
 async def _survey_tiles(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
     levels = args["levels"]
     centre = _numbers(args["centre_xy_m"], 2, "centre_xy_m")[:2]
-    rest = _numbers(args["stage_rest"], 3, "stage_rest")
+    rest = args["stage_rest"]  # made a move position (_move_rest) once the stage must move
     home_shift = _numbers(args.get("start_shift_m") or [0.0, 0.0], 2, "start_shift_m")[:2]
     home_fov, max_shift = args.get("start_fov_m"), float(args["max_shift_m"])
     batch = max(1, int(args["batch"]))
@@ -245,6 +245,7 @@ async def _survey_tiles(ctx: BlockContext, args: dict, previous: dict | None) ->
     retries = max(0, int(args["retries"]))
     check = bool(args["check"])
     moves = any(int(level["fields_per_side"]) > 1 for level in levels)
+    rest = await _move_rest(ctx, rest) if moves else list(rest)  # refused here, before anything moves
 
     last = previous or {}
     fresh = not previous or int(last["remaining"]) == 0  # true on the first visit and when a level has just finished
@@ -400,7 +401,7 @@ async def _go_home(ctx: BlockContext, args: dict) -> dict:
     await ctx.call("*_set_image_shift", {"shift": shift})
     xy = _numbers(args["xy_m"], 2, "xy_m")[:2]
     if args.get("move_stage"):
-        await ctx.call("*_move_stage", {"position": [*xy, *_numbers(args["stage_rest"], 3, "stage_rest")]})
+        await ctx.call("*_move_stage", {"position": [*xy, *await _move_rest(ctx, args["stage_rest"])]})
     return {"xy_m": xy, "shift_m": shift}
 
 
@@ -415,6 +416,6 @@ register_block(Block(
             "move_stage": {"type": "any", "default": True, "doc": "Falsy: the stage is left alone (plan_survey's moves_stage)."},
             "if_failed": IF_FAILED_INPUT},
     outputs={"xy_m": "list", "shift_m": "list"},
-    tools=("*_move_stage", "*_set_image_shift", "*_set_fov"),
+    tools=("*_move_stage", "*_get_stage", "*_set_image_shift", "*_set_fov"),
     acts=True,
 ))

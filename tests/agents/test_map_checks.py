@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from asyncroscopy.data import views
-from asyncroscopy.routines.beam import beam_path_blocked, beam_path_open
+from asyncroscopy.routines.beam import beam_path_open, beam_path_shut
 from asyncroscopy.workflows.blocks import BlockContext, BlockFailed
 from asyncroscopy.workflows.runner import run_workflow
 from asyncroscopy.workflows.shipped_blocks import NO_SIGNAL_NOTE, NOTED_TILES, STD_IN_TEXT, _check_signal
@@ -63,11 +63,11 @@ def test_the_std_is_read_from_what_the_data_views_write():
 
 
 def test_each_beam_path_reading_given_is_judged_and_open_needs_them_all():
-    assert beam_path_blocked(OLD_SERVER) is None and not beam_path_open(OLD_SERVER)  # it reports no screen
-    assert beam_path_open(OPEN) and beam_path_blocked({}) is None
+    assert beam_path_shut(OLD_SERVER) is None and not beam_path_open(OLD_SERVER)  # it reports no screen
+    assert beam_path_open(OPEN) and beam_path_shut({}) is None
     for changed, said in (({"column_valves": "NotAllowed"}, "column valves are NotAllowed"), ({"screen": "Inserted"}, "screen is Inserted"),
                           ({"beam_stopper": "Inserted"}, "beam stopper is Inserted"), ({"is_accelerator_on": False}, "accelerator is off")):
-        assert said in beam_path_blocked({**OLD_SERVER, **changed})
+        assert said in beam_path_shut({**OLD_SERVER, **changed})
 
 
 def test_a_dark_tile_stops_the_map_when_the_column_valves_are_closed_or_not_allowed(tmp_path):

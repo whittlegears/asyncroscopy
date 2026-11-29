@@ -37,6 +37,8 @@ mcp:
     # meet there. Until first light's sign test settles the CEOS correction's sign and units, a person approves each write.
     CEOSCorrector: ["@high"]
     DigitalTwinCorrector: ["@high"]
+    # Every other aberration corrector, whatever its class is called.
+    "@corrector": ["@high"]
   permissions_file: outputs/permissions/permissions.json
   approval_ttl_s: 600
   # Optional Tango command allowlist. Leave empty to include every command. Entries may be "command" or "Class.command".

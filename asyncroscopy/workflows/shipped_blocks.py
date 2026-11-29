@@ -16,7 +16,7 @@ import tifffile
 from asyncroscopy import settings
 from asyncroscopy.core.map_analysis import AnalysisFailed, stitch_map
 from asyncroscopy.core.names import DATA_KEY_IN_TEXT
-from asyncroscopy.routines.beam import BEAM_PATH, beam_path_blocked, beam_path_open
+from asyncroscopy.routines.beam import BEAM_PATH, beam_path_open, beam_path_shut
 
 from .blocks import Block, BlockContext, BlockFailed, Stopped, register_block
 
@@ -55,6 +55,37 @@ def _numbers(value, count: int, what: str) -> list[float]:
     return [float(v) for v in value]
 
 
+def _known(value: float) -> float | None:
+    """A stage reading as a number, or None when it is unknown (an older AutoScript stage reads NaN for a tilt)."""
+    return value if math.isfinite(value) else None
+
+
+def _stage_reading(value) -> list[float | None]:
+    """[x, y, z, alpha, beta] as get_stage reads it, with None for an unknown tilt (null in a workflow's outputs).
+    x, y and z must be numbers: no tile can be placed without them."""
+    stage = [_known(v) for v in _numbers(value, 5, "the stage position")[:5]]
+    if None in stage[:3]:
+        raise BlockFailed(f"the stage position has no number for x, y or z: {str(value)[:200]}")
+    return stage
+
+
+async def _move_rest(ctx: BlockContext, rest) -> list[float]:
+    """[z, alpha, beta] for a stage move, never with NaN: Tango refuses NaN in a stage write, and a refused move can
+    have moved x, y and z already. An unknown value takes what the stage reads now; when that is unknown too, the
+    move is refused before any axis moves."""
+    if not isinstance(rest, (list, tuple)) or len(rest) < 3:
+        raise BlockFailed(f"stage_rest was not [z, alpha, beta]: {str(rest)[:200]}")
+    known = [_known(float(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else None for v in rest[:3]]
+    if None in known:
+        now = [_known(v) for v in _numbers(await ctx.call("*_get_stage"), 5, "the stage position")[2:5]]
+        known = [v if v is not None else n for v, n in zip(known, now)]
+    if None in known:
+        axes = ", ".join(name for name, v in zip(("z", "alpha", "beta"), known) if v is None)
+        raise BlockFailed(f"the stage does not report its {axes}, so it was not moved: a move must give every axis a number. "
+                          "Check the stage holder at the microscope, then resume")
+    return known
+
+
 async def _plan_grid(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
     size, fov, overlap = float(args.get("size_m") or 0.0), float(args.get("fov_m") or 0.0), float(args["overlap"])
     if not 0.0 <= overlap < 0.9:
@@ -71,7 +102,7 @@ async def _plan_grid(ctx: BlockContext, args: dict, previous: dict | None) -> di
         raise BlockFailed(f"the field of view was not a number above 0: {str(start_fov)[:200]}")
     if fov == 0:  # 0: tiles at the field of view the instrument is at now
         fov = float(start_fov)
-    stage = _numbers(await ctx.call("*_get_stage"), 5, "the stage position")
+    stage = _stage_reading(await ctx.call("*_get_stage"))
     centre = args.get("centre_xy_m") or stage[:2]
     step = fov * (1.0 - overlap)
     per_side = asked or (max(1, math.ceil((size - fov) / step - 1e-9) + 1) if size > fov else 1)
@@ -190,7 +221,7 @@ async def _beam_path(ctx: BlockContext) -> str | None:
     readings = await ctx.call(tool)
     if not isinstance(readings, dict):
         return None
-    return beam_path_blocked(readings) or (OPEN_PATH if beam_path_open(readings) else None)
+    return beam_path_shut(readings) or (OPEN_PATH if beam_path_open(readings) else None)
 
 
 async def _check_signal(ctx: BlockContext, args: dict, key: str, index: int, signal: dict) -> None:
@@ -306,7 +337,7 @@ async def _acquire_tile(ctx: BlockContext, args: dict, previous: dict | None) ->
     if index >= len(tiles):
         return {"index": index - 1, "remaining": 0, "keys": keys, "last_key": keys[-1] if keys else None, "stage_xy_m": taken_at, "signal": signal}
     x, y = _numbers(tiles[index], 2, f"tile {index}")
-    rest = _numbers(args["stage_rest"], 3, "stage_rest")
+    rest = await _move_rest(ctx, args["stage_rest"])  # before anything moves
     by_shift = _move_by(args) == "image_shift"
     home_shift = _numbers(args.get("start_shift_m") or [0.0, 0.0], 2, "start_shift_m")[:2]
     home_fov = args.get("start_fov_m")
@@ -373,7 +404,7 @@ register_block(Block(
 
 async def _return_stage(ctx: BlockContext, args: dict, previous: dict | None) -> dict:
     x, y = _numbers(args["xy_m"], 2, "xy_m")
-    await ctx.call("*_move_stage", {"position": [x, y, *_numbers(args["stage_rest"], 3, "stage_rest")]})
+    await ctx.call("*_move_stage", {"position": [x, y, *await _move_rest(ctx, args["stage_rest"])]})
     return {"xy_m": [x, y]}
 
 
@@ -383,7 +414,7 @@ register_block(Block(
     run=_return_stage,
     inputs={"xy_m": {"type": "list", "doc": "[x, y] in metres."}, "stage_rest": {"type": "list", "doc": "[z, alpha, beta]."}},
     outputs={"xy_m": "list"},
-    tools=("*_move_stage",),
+    tools=("*_move_stage", "*_get_stage"),
     acts=True,
 ))
 
@@ -429,7 +460,7 @@ register_block(Block(
             "fov_m": {"type": "number", "default": None, "doc": "The field of view to put back (plan_grid's start_fov_m); left out: it stays as the tiles had it."},
             "if_failed": IF_FAILED_INPUT},
     outputs={"xy_m": "list", "shift_m": "list"},
-    tools=("*_move_stage", "*_set_image_shift", "*_set_fov"),
+    tools=("*_move_stage", "*_get_stage", "*_set_image_shift", "*_set_fov"),
     acts=True,
 ))
 

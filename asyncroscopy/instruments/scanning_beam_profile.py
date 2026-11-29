@@ -29,7 +29,7 @@ import tango
 
 from asyncroscopy.jobs.mapping.plan import stated_dose
 from asyncroscopy.jobs.mapping.profile import Cost, InstrumentProfile, Setting
-from asyncroscopy.routines.beam import DEFAULT_MAX_BEAM_CURRENT_AGE_S, BeamCurrentRefused, beam_current, beam_path_blocked, check_current_at_start
+from asyncroscopy.routines.beam import DEFAULT_MAX_BEAM_CURRENT_AGE_S, SCANNING_BEAM_PATH_BLOCKS, BeamCurrentRefused, beam_current, beam_path_blocked, check_current_at_start
 from asyncroscopy.routines.dose import EDS_DOSE_SPREAD_M, frame_dose
 from asyncroscopy.routines.grid import max_exposures
 
@@ -148,7 +148,7 @@ class ScanningBeamProfile(InstrumentProfile):
         start may come long after the reserve, so the current must still be usable and no higher than the one the
         budget was checked with (routines/beam.py)."""
         parameters, _ = self._parameters()
-        blocked = beam_path_blocked(parameters)
+        blocked = beam_path_blocked(parameters, SCANNING_BEAM_PATH_BLOCKS)
         if blocked:
             raise RuntimeError(f"the map cannot start: {blocked}")
         plan = job["resolved_plan"]

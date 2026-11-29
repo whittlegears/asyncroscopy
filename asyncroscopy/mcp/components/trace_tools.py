@@ -62,8 +62,9 @@ class Recorder(Interceptor):
 
     def __init__(self, server: MCPServer) -> None:
         self.server = server
-        # For each tool name, the last failure's signature, how many in a row, and when.
-        self.failures: dict[str, tuple[str, int, float]] = {}
+        # For each (client, tool name), the last failure's signature, how many in a row, and when. The client is the
+        # run or MCP session (Call.scope), so one client's failures are not told to the next.
+        self.failures: dict[tuple[str, str], tuple[str, int, float]] = {}
         self._lock = threading.Lock()
 
     def _via(self) -> dict[str, Any]:
@@ -73,7 +74,7 @@ class Recorder(Interceptor):
     def after_call(self, call: Call, result: Any) -> Any:
         name = call.tool.name
         with self._lock:
-            self.failures.pop(name, None)
+            self.failures.pop((call.scope or call.run or "", name), None)
         if self.server.tool_log is not None:
             self.server.tool_log.record(name, call.arguments, call.started, call.duration_s(), result=call.reply, caller=call.caller, run=call.run)
         if self.server.trace is not None:
@@ -90,20 +91,20 @@ class Recorder(Interceptor):
             self.server.trace.record(name, False, call.started, arguments=call.arguments, duration_s=call.duration_s(), error=describe_error(exc),
                                      caller=call.caller, run=call.run, **call.trace, **self._via())
         message = describe_error(exc)
-        repeats = self.note_failure(name, call.arguments, message)
+        repeats = self.note_failure(name, call.arguments, message, call.scope or call.run or "")
         if repeats >= REPEAT_FAILURE_WARN_AT:
             message += f"\nThis call has failed {repeats} times in a row. Do not call it again with the same arguments; report the error to the user."
         return RuntimeError(message)
 
-    def note_failure(self, tool_name: str, arguments: dict, error: str) -> int:
-        """Count consecutive identical failures of a tool; a success, new error or long pause resets it."""
+    def note_failure(self, tool_name: str, arguments: dict, error: str, scope: str = "") -> int:
+        """Count one client's consecutive identical failures of a tool; a success, new error or long pause resets it."""
         signature = json.dumps(arguments, sort_keys=True, default=str) + "\n" + error
         now = time.monotonic()
         with self._lock:
-            previous, count, last = self.failures.get(tool_name, ("", 0, 0.0))
+            previous, count, last = self.failures.get((scope, tool_name), ("", 0, 0.0))
             repeat = previous == signature and now - last <= REPEAT_FAILURE_WINDOW_S
             count = count + 1 if repeat else 1
-            self.failures[tool_name] = (signature, count, now)
+            self.failures[(scope, tool_name)] = (signature, count, now)
         return count
 
 

@@ -10,7 +10,8 @@ A device command's facts come from, in order:
 2. what the device declares in its ``action_hints`` attribute, per command: ``risk`` ("low" or "high"),
    ``operator_only``, ``stop`` (a no-argument command stop_all calls), ``routine`` (auto mode runs it
    without a person), ``role`` (``asyncroscopy.core.names.ROLES``; a read role also says the command
-   only observes). A Python device declares them with ``asyncroscopy.utils.commands.command(risk=..., ...)``
+   only observes), ``readback`` (how the MCP bridge reads the setting back after the command: a command name, or
+   {"command", "key", "values", "settle_s"}; see ``asyncroscopy.mcp.readback``). A Python device declares them with ``asyncroscopy.utils.commands.command(risk=..., ...)``
    on its base class, so every vendor and twin subclass inherits them; a YAML instrument from its file.
    Tango's own State, Status (low, read) and Init (high, operator only) need no declaration;
 3. the safety policy's name rules (``asyncroscopy.safety.policy``), only for what a device leaves out (a
@@ -20,6 +21,7 @@ A device command's facts come from, in order:
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Any
@@ -47,6 +49,14 @@ NATIVE: dict[str, tuple[str, str, bool, bool]] = {
     "get_permissions": ("setting.read", "low", False, False),
     "set_permission": ("setting.set", "high", True, False),
     "set_group_permission": ("setting.set", "high", True, False),
+    # It stops what acts; a stop is never held, so it is low.
+    "stop_all": ("safe_stop", "low", True, False),
+    # They decide which run may act on the instrument; they move nothing themselves.
+    "take_turn": ("other", "low", True, False),
+    "give_turn": ("other", "low", True, False),
+    # It runs another tool. The token check and the permissions gate judge the tool it names on each call; setup
+    # sets ``acts`` from the tools it can reach (MCPServer._natives).
+    "call_tool": ("other", "low", True, False),
 }
 # Envelope verbs that only read a job.
 JOB_READS = frozenset({"job_status", "results"})
@@ -97,15 +107,19 @@ class DeviceInfo:
     stem: bool = False  # scans images and blanks a beam
     probe: bool = False  # brings a probe to the sample
     envelope: bool = False  # runs jobs
+    corrector: bool = False  # corrects aberrations (policy.is_corrector_device)
     job_kind: str | None = None
     plan_example: str | None = None
     in_types: dict[str, Any] = field(default_factory=dict)  # Tango input type of each command
     hints: dict[str, dict] = field(default_factory=dict)  # action_hints entry of each command
     attribute_hints: dict[str, dict] = field(default_factory=dict)  # the hint of each attribute tool (asyncroscopy.mcp.attribute_tools)
     hints_unreadable: bool = False  # it has action_hints that could not be read: agents get only State and Status
+    # It serves an action_hints attribute, which only this repository's device code does. A device without one runs
+    # other code (an older server), so the MCP server does not describe its commands from this repository's source.
+    serves_hints: bool = False
 
     def kinds(self) -> set[str]:
-        return {k for k in ("stem", "probe", "envelope") if getattr(self, k)}
+        return {k for k in ("stem", "probe", "envelope", "corrector") if getattr(self, k)}
 
 
 def read_hints(proxy: Any) -> tuple[dict[str, dict] | None, str | None]:
@@ -122,6 +136,31 @@ def read_hints(proxy: Any) -> tuple[dict[str, dict] | None, str | None]:
     if not isinstance(raw, dict):
         return None, f"its {ACTION_HINTS} is not a JSON object"
     return {str(c): h for c, h in raw.items() if isinstance(h, dict)}, None
+
+
+def serves_hints(proxy: Any) -> bool:
+    """Whether a device serves an ``action_hints`` attribute (False when its attributes cannot be listed)."""
+    try:
+        return ACTION_HINTS in {a.lower() for a in proxy.get_attribute_list()}
+    except Exception:
+        return False
+
+
+def with_config_args(hints: dict[str, dict], dev_class: str, prefix: str, commands, argument_hints: dict[str, dict]) -> dict[str, dict]:
+    """``hints`` with the ``args`` the MCP config gives (``mcp.argument_hints``: {"Class.command" or tool-name glob:
+    {"args": [...]}}) for each of ``commands`` that declares no ``args`` itself, such as a command of an older device
+    server that has no action_hints. What a device declares is never replaced. The first matching pattern wins."""
+    if not argument_hints:
+        return hints
+    out = dict(hints)
+    for command in commands:
+        if (out.get(command) or {}).get("args"):
+            continue
+        for pattern, hint in argument_hints.items():
+            if isinstance(hint, dict) and hint.get("args") and matched_overrides(tool_name(prefix, command), f"{dev_class}.{command}", {pattern: "x"}):
+                out[command] = {**(out.get(command) or {}), "args": list(hint["args"]), "args_source": "config"}
+                break
+    return out
 
 
 def matched_overrides(name: str, key: str, overrides: dict[str, str]) -> list[str]:
@@ -231,7 +270,7 @@ def with_declared_limits(parameters: dict, hint: dict) -> dict:
     (``args``: name, min, max, enum, units). Ranges go in ``minimum`` and ``maximum`` (on an array's items when
     one range holds for every item) and text choices in ``enum``; units, number choices and ranges that differ
     element by element go in the property's description. Only keywords every model provider accepts are used.
-    The device still enforces every limit; this only lets a client see them before it calls."""
+    The device enforces what it declares; the bridge checks only the args the MCP config gives (``argument_problem``)."""
     properties = (parameters or {}).get("properties") or {}
     args = [a for a in (hint or {}).get("args") or [] if isinstance(a, dict)]
     if not properties or not args:
@@ -249,7 +288,7 @@ def with_declared_limits(parameters: dict, hint: dict) -> dict:
         if value.get("type") == "array":
             target = value["items"] = dict(value.get("items") or {})
         for key, keyword in (("min", "minimum"), ("max", "maximum")):
-            if _is_number(arg.get(key)):
+            if _is_number(arg.get(key)) and math.isfinite(arg[key]):  # JSON has no infinity
                 target[keyword] = arg[key]
         choices = arg.get("enum")
         if isinstance(choices, list) and choices and all(isinstance(c, str) for c in choices):
@@ -259,6 +298,37 @@ def with_declared_limits(parameters: dict, hint: dict) -> dict:
             prop["description"] = f"{prop['description'].rstrip('. ')}. {said}" if prop.get("description") else said
         out["properties"][name] = prop
     return out
+
+
+def argument_problem(arguments: dict, hint: dict) -> str | None:
+    """Why ``arguments`` (a tool call's, by parameter name) break the ``args`` of ``hint`` (an ``action_hints`` entry),
+    or None. Checks text choices (``enum``: exact, or without case when the arg has ``ignore_case: true``), ranges
+    (``min``/``max``) and ``finite``, each one for every element or one per element; a value of another shape is left
+    to the device."""
+    args = [a for a in (hint or {}).get("args") or [] if isinstance(a, dict)]
+    for arg in args:
+        name = _property_for(arg, arguments, len(args))
+        if name is None or arguments[name] is None:
+            continue
+        value, label = arguments[name], arg.get("name") or name
+        choices = arg.get("enum")
+        fold = (lambda v: v.lower() if isinstance(v, str) else v) if arg.get("ignore_case") else (lambda v: v)
+        if isinstance(choices, list) and choices and fold(value) not in {fold(c) for c in choices}:
+            return f"{label} {value!r} is not one of {', '.join(repr(c) for c in choices)}"
+        values = value if isinstance(value, list) else [value]
+        for i, item in enumerate(values):
+            if not _is_number(item):
+                continue
+            low, high = (_per_element(arg.get(k), len(values))[i] for k in ("min", "max"))
+            # NaN is in no range. ``finite: true`` (one, or one per element) refuses NaN and infinity without a range: an
+            # older server can send them on to the hardware as a position.
+            finite = _per_element(arg.get("finite"), len(values))[i] is True
+            if finite and not math.isfinite(item):
+                return f"{label}{f' (element {i})' if isinstance(value, list) else ''} {item!r} is not a finite number"
+            if (_is_number(low) or _is_number(high)) and math.isnan(item) or _is_number(low) and item < low or _is_number(high) and item > high:
+                where = f" (element {i})" if isinstance(value, list) else ""
+                return f"{label}{where} {item!r} is outside {low if low is not None else ''}..{high if high is not None else ''}"
+    return None
 
 
 def _property_for(arg: dict, properties: dict, count: int) -> str | None:

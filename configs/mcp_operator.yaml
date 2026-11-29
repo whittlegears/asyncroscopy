@@ -51,6 +51,9 @@ mcp:
     workflow_operator: http://127.0.0.1:8004/mcp
     tiled: http://127.0.0.1:9091
     analysis: http://127.0.0.1:8003/mcp
+  # The same checks before a device call as the agent endpoint (configs/mcp.yaml). On the twin only the
+  # column-valve rule matches (the twin's classes have other names and declare their own args).
+  preconditions: configs/preconditions/spectra300.yaml
   safety:
     # Optional {"Class.command" or tool-name ("Class_command") glob: low|high}, first match wins, checked before the defaults in
     # asyncroscopy/safety/policy.py. Unknown commands are high risk.

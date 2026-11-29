@@ -44,6 +44,7 @@ class Call:
     call_args: tuple  # what the device command gets
     caller: str | None = None
     run: str | None = None
+    scope: str = ""  # the calling client (MCPServer.client_scope): its run, else its MCP session; "" when unknown
     started: float = field(default_factory=time.time)
     t0: float = field(default_factory=time.perf_counter)
     trace: dict[str, Any] = field(default_factory=dict)  # fields every trace event of this call carries
