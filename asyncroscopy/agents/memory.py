@@ -3,17 +3,19 @@
 Kept as plain Markdown files a person can read and edit, in one folder
 (``$ASYNCROSCOPY_AGENT_MEMORY``, default ``outputs/agent_memory``):
 
-* ``instruments/<simulated|hardware>_<stack>.md``: what one stack (an endpoint's ``stack_id``) is, its
-  devices, limits and conventions. Seeded from that stack's tool list on first use; edit it by hand. A twin's
-  notes are never read for a real instrument, nor one stack's for another. The notes the stack's MCP config
-  names (``mcp.instrument_notes``, published as endpoint_info ``instrument_notes``) are read in their place.
-  ``INSTRUMENT.md`` at the top is read only by a caller that knows no stack.
-* ``LESSONS.md``: short dated lessons, one per line ("- 2026-10-28: ..."), added
-  when a goal is not met.
-* ``experiments/<date>_<run>.md``: one page per goal run (request, goal, steps,
-  keys produced, outcome, issues).
-* ``skills/<name>/SKILL.md``: skills learned from successful runs
-  (``asyncroscopy.agents.learning``).
+* ``stacks/<simulated|hardware>_<stack_id>/``: what one stack (an endpoint's ``stack_id`` and ``simulated``) has
+  learned, kept apart so that a twin's notes and lessons never reach a real instrument, nor one stack's another:
+
+  * ``INSTRUMENT.md``: what the stack is, its devices, limits and conventions. Seeded from its tool list on first
+    use; edit it by hand. The notes the stack's MCP config names (``mcp.instrument_notes``), which endpoint_info
+    serves as text, are read in its place.
+  * ``LESSONS.md``: short dated lessons, one per line ("- 2026-10-28: ..."), added when a goal is not met.
+  * ``experiments/<date>_<run>.md``: one page per goal run (request, goal, steps, keys produced, outcome, issues).
+
+* ``INSTRUMENT.md``, ``LESSONS.md`` and ``experiments/`` at the top belong to no stack: only a caller that knows no
+  stack reads them, and a stack says once that it does not.
+* ``skills/<name>/SKILL.md``: skills learned from successful runs (``asyncroscopy.agents.learning``), for every
+  stack: each is a draft until a person promotes it.
 
 ``notes_for(request)`` returns the sections most relevant to a request,
 chosen with the same word matching as skills, within a character budget:
@@ -49,6 +51,7 @@ MAX_LESSONS = 100
 MAX_LESSON_CHARS = 240
 MAX_EXPERIMENT_PAGES = 200
 _WRITE_LOCK = threading.Lock()
+_SAID_UNSCOPED: set[tuple] = set()  # (folder, stack, simulated) already told that the top of the folder is not read
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -82,7 +85,8 @@ class Memory:
     root: Path
     stack: str | None = None  # the endpoint's stack_id; None: a caller that knows no stack
     simulated: bool = False  # the endpoint's simulated: a twin's notes are kept apart from a real instrument's
-    notes_file: str | None = None  # the instrument notes the stack's MCP config names (endpoint_info instrument_notes)
+    notes_source: str | None = None  # the name of the notes the stack's MCP config names (endpoint_info instrument_notes)
+    notes_text: str | None = None  # their text, as the endpoint served it
 
     @classmethod
     def from_env(cls, info: Mapping | None = None) -> Memory:
@@ -94,54 +98,77 @@ class Memory:
         names; unchanged when it names none."""
         if not isinstance(info, Mapping) or not info.get("stack_id"):
             return self
+        named = info.get("instrument_notes")
+        named = named if isinstance(named, Mapping) and str(named.get("text") or "").strip() else {}
         return replace(self, stack=str(info["stack_id"]), simulated=info.get("simulated") is True,
-                       notes_file=str(info.get("instrument_notes") or "") or None)
+                       notes_source=str(named.get("source") or "instrument notes") if named else None,
+                       notes_text=str(named["text"]) if named else None)
+
+    @property
+    def stack_dir(self) -> Path:
+        """This stack's own folder, or the top of the memory folder for a caller that knows no stack."""
+        if self.stack is None:
+            return self.root
+        return self.root / "stacks" / f"{'simulated' if self.simulated else 'hardware'}_{_slug(self.stack, 80)}"
 
     @property
     def instrument_file(self) -> Path:
-        """The notes seeded for this stack, or INSTRUMENT.md for a caller that knows no stack."""
-        if self.stack is None:
-            return self.root / "INSTRUMENT.md"
-        return self.root / "instruments" / f"{'simulated' if self.simulated else 'hardware'}_{_slug(self.stack, 80)}.md"
-
-    @property
-    def unscoped_instrument_file(self) -> Path:
-        """INSTRUMENT.md at the top of the folder, which belongs to no stack: not read once the stack is known."""
-        return self.root / "INSTRUMENT.md"
+        return self.stack_dir / "INSTRUMENT.md"
 
     @property
     def lessons_file(self) -> Path:
-        return self.root / "LESSONS.md"
+        return self.stack_dir / "LESSONS.md"
 
     @property
     def experiments_dir(self) -> Path:
-        return self.root / "experiments"
+        return self.stack_dir / "experiments"
+
+    def unscoped_files(self) -> list[Path]:
+        """The notes, lessons and pages at the top of the folder, which belong to no stack: not read for a stack."""
+        if self.stack is None:
+            return []
+        return [p for p in (self.root / "INSTRUMENT.md", self.root / "LESSONS.md", self.root / "experiments") if p.exists()]
+
+    def has_named_notes(self) -> bool:
+        """Whether the stack's config, or $ASYNCROSCOPY_INSTRUMENT_NOTES, names notes: none are seeded then."""
+        return self.notes_text is not None or self.shared_instrument_file() is not None
+
+    def _say_unscoped(self) -> None:
+        """Once per process and folder: what at the top of the folder this stack does not read."""
+        unread = self.unscoped_files()
+        if not unread or (self.root, self.stack, self.simulated) in _SAID_UNSCOPED:
+            return
+        _SAID_UNSCOPED.add((self.root, self.stack, self.simulated))
+        print(f"[memory] {', '.join(str(p) for p in unread)} belong to no stack, so they are not read for {self.stack} "
+              f"({'simulated' if self.simulated else 'hardware'}); this stack's are in {self.stack_dir}: move what is true of it there",
+              file=sys.stderr, flush=True)
 
     @property
     def skills_dir(self) -> Path:
         return self.root / "skills"
 
     def shared_instrument_file(self) -> Path | None:
-        """A team's own instrument notes kept in their repository, if named and present: the ones the stack's MCP
-        config names (``notes_file``), else $ASYNCROSCOPY_INSTRUMENT_NOTES.
+        """A team's own instrument notes kept in their repository ($ASYNCROSCOPY_INSTRUMENT_NOTES), if set and present.
 
         outputs/ is not tracked by git, so a team that wants its notes versioned names a file in the repo
         (e.g. configs/instrument_notes/raman.md); it is read as well as the memory folder's, and no notes are
-        seeded into the memory folder then.
+        seeded into the memory folder then. A stack's MCP config names its own (``mcp.instrument_notes``), which
+        the endpoint serves as text (``notes_text``).
         """
-        path = self.notes_file or settings.get().instrument_notes
+        path = settings.get().instrument_notes
         return Path(path) if path and Path(path).is_file() else None
 
     # reading
     def _sections(self) -> list[tuple[str, str]]:
-        """(source, text) chunks: INSTRUMENT.md by heading, each lesson, each experiment page's summary."""
+        """(source, text) chunks: the instrument notes by heading, each lesson, each experiment page's summary."""
+        self._say_unscoped()
+        notes = [(self.notes_source, self.notes_text)] if self.notes_text is not None else []
+        notes += [(f.name, f.read_text(encoding="utf-8")) for f in (self.shared_instrument_file(), self.instrument_file) if f is not None and f.is_file()]
         chunks: list[tuple[str, str]] = []
-        for notes in (self.shared_instrument_file(), self.instrument_file):
-            if notes is not None and notes.is_file():
-                text = notes.read_text(encoding="utf-8")
-                for part in re.split(r"(?m)^(?=## )", text):
-                    if part.strip():
-                        chunks.append((notes.name, part.strip()))
+        for source, text in notes:
+            for part in re.split(r"(?m)^(?=## )", text):
+                if part.strip():
+                    chunks.append((source, part.strip()))
         if self.lessons_file.is_file():
             for line in self.lessons_file.read_text(encoding="utf-8").splitlines():
                 if line.startswith("- "):
@@ -184,7 +211,8 @@ class Memory:
     def seed_instrument(self, catalog: ToolCatalog, stem: bool = False) -> bool:
         """Write INSTRUMENT.md from what the endpoint's tools are (``catalog``, from endpoint_info) if it does not exist
         yet; ``stem``: the endpoint has an electron microscope. True if written; never from an unknown catalog."""
-        if self.instrument_file.exists() or self.shared_instrument_file() is not None or not catalog.known:
+        if self.instrument_file.exists() or self.has_named_notes() or not catalog.known:
+            self._say_unscoped()
             return False
         devices: dict[str, list[str]] = {}
         native = []
@@ -233,9 +261,7 @@ class Memory:
         with _WRITE_LOCK:
             if not self.instrument_file.exists():
                 _atomic_write(self.instrument_file, "\n".join(lines))
-        if self.stack is not None and self.unscoped_instrument_file.is_file():
-            print(f"[memory] {self.unscoped_instrument_file} names no stack, so it is not read for {self.stack}; this stack's notes "
-                  f"are {self.instrument_file}: move what is true of this stack there", file=sys.stderr, flush=True)
+        self._say_unscoped()
         return True
 
     def add_lesson(self, lesson: str) -> str:

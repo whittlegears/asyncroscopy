@@ -18,7 +18,7 @@ import tango
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from asyncroscopy.mcp.components.preconditions import check_beam_path
+from asyncroscopy.mcp.components.preconditions import check_acquisition_time, check_beam_path
 from asyncroscopy.mcp.descriptors import argument_problem, with_config_args
 from asyncroscopy.mcp.mcp_server import MCPServer
 from asyncroscopy.routines.beam import beam_path_blocked
@@ -388,3 +388,16 @@ def test_the_checks_are_read_from_one_shared_file_not_from_an_endpoint_config(tm
     with pytest.raises(ValueError, match="beam_path takes"):
         MCPServer("t", "localhost", 1, needs_approval={}, blocked_classes=[], data_device_address="", verbose=False,
                   database=SimpleNamespace(get_device_exported=lambda p: SimpleNamespace(value_string=[])), beam_path={"state": "x"})
+
+
+def test_finite_false_lets_a_nan_through_a_range_and_finite_true_refuses_it():
+    nan = float("nan")
+    hint = {"args": [{"name": "p", "min": [None, -35], "max": [None, 35], "finite": [True, False]}]}
+    assert argument_problem({"p": [1.0, nan]}, hint) is None  # NaN: the device leaves that axis where it is
+    assert "not a finite number" in argument_problem({"p": [nan, 0.0]}, hint)
+    assert "outside" in argument_problem({"p": [0.0, 40.0]}, hint) and "outside" in argument_problem({"p": [0.0, float("inf")]}, hint)
+    assert "outside" in argument_problem({"p": [0.0, nan]}, {"args": [{"name": "p", "min": [None, -35], "max": [None, 35]}]})
+    with pytest.raises(ValueError, match="acquisition_time takes"):
+        check_acquisition_time({"limit": 3})
+    with pytest.raises(ValueError, match="numbers and Class.attribute"):
+        check_acquisition_time({"estimates": {"Scope.go": {"product": ["imsize"]}}})

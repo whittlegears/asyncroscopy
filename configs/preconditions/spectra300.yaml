@@ -24,9 +24,17 @@ argument_hints:
   # default (asyncroscopy/instruments/scanning_beam.py DEFAULT_MIN_FOV, DEFAULT_MAX_FOV); change them when the
   # instrument's own limits are known.
   AutoScriptMicroscope.set_fov: {args: [{name: fov, units: m, min: 1.0e-9, max: 1.0e-4}]}
-  # The old AutoScriptSTAGE._write_position (06937bd and edf0d7e stage_autoscript.py) keeps a NaN tilt in place but
-  # sends a NaN x, y or z to absolute_move. Stage ranges are not known here, so only finite x, y, z are required.
-  AutoScriptMicroscope.move_stage: {args: [{name: position, elements: [x, y, z, alpha, beta], units: [m, m, m, deg, deg], finite: [true, true, true, false, false]}]}
+  # The old AutoScriptSTAGE._write_position (06937bd and edf0d7e stage_autoscript.py) sends a NaN x, y or z to
+  # absolute_move, so x, y, z must be finite; their ranges are not known here. move_stage writes STAGE.position, which
+  # has no Tango limits (edf0d7e hardware/stage.py:34-41); only the STAGE alpha and beta attributes have them, -35..35
+  # and -20..20 degrees (stage.py:73-91), so the same limits are given to the tilt elements here. finite false on the
+  # tilts lets a NaN tilt through, which the old stage leaves where it is. These are the device code's limits, not the
+  # holder's: narrow them when the holder's are known.
+  AutoScriptMicroscope.move_stage: {args: [{name: position, elements: [x, y, z, alpha, beta], units: [m, m, m, deg, deg], finite: [true, true, true, false, false],
+                                           min: [null, null, null, -35, -20], max: [null, null, null, 35, 20]}]}
+  # place_beam takes relative scan coordinates 0 to 1 (edf0d7e electron_microscope.py) and the old server checks none.
+  AutoScriptMicroscope.place_beam: {args: [{name: position, elements: [x, y], min: 0, max: 1}]}
+  AutoScriptMicroscope.place_beam_list: {args: [{name: positions, min: 0, max: 1}]}
   # The image size attribute tools (mcp.attribute_tools). The SCAN and CAMERA devices give imsize no Tango limits and
   # say it "should match an AutoScript ImageSize preset" (edf0d7e hardware/scan.py, detectors/camera.py); these are the
   # presets of AutoScript 1.17 (stubs/AutoScript_v_1.17, autoscript_tem_microscope_client enumerations.ImageSize).
@@ -34,6 +42,32 @@ argument_hints:
   CAMERA.set_imsize: {args: [{name: value, units: px, enum: [128, 256, 512, 1024, 2048, 4096]}]}
   # Not here: EELS.set_eels_dispersion. Its valid indices come from the EELS server (get_available_dispersions), and
   # nothing in the old code or this repository gives them. Add {args: [{enum: [...]}]} once a person reads them.
+
+# Every endpoint refuses an acquisition whose time, estimated from the settings it acquires with (read from the devices
+# at call time), is over the limit: the bridge would stop waiting while the instrument goes on scanning or exposing, and
+# a stop sent then may wait behind the acquisition. limit_s is left out: the limit is 0.8 of the endpoint's
+# command_timeout_s (96 s at 120 s). Each estimate is a product of numbers and Class.attribute settings.
+acquisition_time:
+  estimates:
+    # The older microscope server scans imsize x imsize pixels at dwell_time each (edf0d7e auto_script.py
+    # _acquire_scanned_image, StemAcquisitionSettings size and dwell_time). Detectors read in parallel, so their number
+    # does not count; flyback and readout add time this does not count.
+    AutoScriptMicroscope.acquire_scanned_image:
+      product: [SCAN.imsize, SCAN.imsize, SCAN.dwell_time]
+      what: imsize x imsize x dwell_time, the pixel time alone
+    AutoScriptMicroscope.acquire_scanned_data_advanced:
+      product: [SCAN.imsize, SCAN.imsize, SCAN.dwell_time]
+      what: imsize x imsize x dwell_time, the pixel time alone
+    # The EDS exposure is live time (edf0d7e auto_script.py _acquire_spectrum, ExposureTimeType.LIVE_TIME); real time is
+    # live time / (1 - dead-time fraction). The factor 2 assumes a dead time of at most 50 %: an assumption, not a value
+    # measured on this instrument. Set it from the instrument's dead time.
+    AutoScriptMicroscope.acquire_spectrum:
+      product: [EDS.exposure_time, 2]
+      what: 2 x the EDS live time, assuming at most 50 % dead time
+    # exposure_time x number_of_frames, the counting time alone (edf0d7e detectors/eels_gatan.py get_eels_spectrum).
+    EELS.acquire_eels_spectrum:
+      product: [EELS.exposure_time, EELS.number_of_frames]
+      what: exposure_time x number_of_frames, the counting time alone
 
 # Every endpoint refuses an acquisition (an acquire.* tool) while a state reading says the beam path is blocked: every
 # frame would be detector noise. A device with state_command is read for its own acquisitions; state_from relates

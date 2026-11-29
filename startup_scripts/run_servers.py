@@ -34,7 +34,7 @@ if str(PROJECT_DIR) not in sys.path:
 
 from asyncroscopy import settings
 from asyncroscopy.utils.process_manager import ManagedProcess, ProcessManager, listening_pids, python_command  # noqa: E402
-from startup_scripts.config_schema import ConfigError, DeviceTable, Setting, coerce, fill_placeholders, read_settings  # noqa: E402
+from startup_scripts.config_schema import ConfigError, DeviceTable, Setting, coerce, fill_placeholders, read_config, read_settings  # noqa: E402,F401
 from startup_scripts.lifecycle import add_lifecycle_args, install_shutdown_handlers  # noqa: E402
 
 # The launcher needs --yaml: it never picks an instrument for you. The GUI opens on the digital twin, so a fresh
@@ -389,47 +389,6 @@ def device_config(key, spec) -> tuple[DeviceConfig | None, bool]:
         module_name=str(module_name),
         properties=_property_values(spec.get("properties"), where),
     ), True
-
-
-def _merge(base: dict, override: dict, replace_values: bool = False) -> dict:
-    """``override`` laid over ``base``: mappings merge key by key, anything else replaces, and null removes.
-    Under a ``properties:`` mapping each property is replaced whole (a specimen mapping is one value)."""
-    merged = dict(base)
-    for key, value in override.items():
-        if value is None:
-            merged.pop(key, None)
-        elif not replace_values and isinstance(value, dict) and isinstance(merged.get(key), dict):
-            merged[key] = _merge(merged[key], value, replace_values=key == "properties")
-        else:
-            merged[key] = value
-    return merged
-
-
-def read_config(path: Path, _seen: tuple[Path, ...] = ()) -> dict:
-    """A stack config as a mapping, with its ``extends:`` chain merged in.
-
-    ``extends: other.yaml`` (relative to this file) starts from that config; this file's values win.
-    Sections and devices merge key by key, each property is replaced whole, and a value of null removes
-    what the base set (a device, a property). Lists are replaced, not appended to.
-    The startup GUI opens configs through this too, so the file it generates needs no base beside it.
-    """
-    if not path.exists():
-        raise FileNotFoundError(f"Config file not found: {path}")
-    resolved = path.resolve()
-    if resolved in _seen:
-        raise ValueError(f"{path}: extends goes round in a circle ({' -> '.join(p.name for p in (*_seen, resolved))})")
-    try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigError([f"{path.name} is not valid YAML: {exc}"]) from exc
-    if not isinstance(raw, dict):
-        raise ConfigError(["the config must be a YAML mapping"])
-    parent = raw.pop("extends", None)
-    if parent is None:
-        return raw
-    if not isinstance(parent, str) or not parent.strip():
-        raise ValueError(f"{path}: extends must name one config file, got {parent!r}")
-    return _merge(read_config(path.parent / parent, (*_seen, resolved)), raw)
 
 
 def load_config(path: Path) -> Config:

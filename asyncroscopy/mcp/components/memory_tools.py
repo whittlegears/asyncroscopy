@@ -7,6 +7,7 @@ Read only: nothing here writes the memory.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.tools import tool
@@ -39,10 +40,10 @@ class MemoryTools:
 
         # This stack's notes only: a twin's are never read for a real instrument, nor one stack's for another.
         memory = Memory.from_env({"stack_id": self.server.stack_id, "simulated": self.server.stack_simulated(),
-                                  "instrument_notes": self.server.config.instrument_notes})
-        # An instrument no agent has run on yet still has notes to give: INSTRUMENT.md seeded from this endpoint's
-        # own tools, as an agent's first run would (never over a person's edits or a team's shared notes).
-        if not memory.instrument_file.exists() and memory.shared_instrument_file() is None:
+                                  "instrument_notes": self.instrument_notes()})
+        # An instrument no agent has run on yet still has notes to give: notes seeded from this endpoint's own tools,
+        # as an agent's first run would (never over a person's edits or a team's shared notes).
+        if not memory.instrument_file.exists() and not memory.has_named_notes():
             try:
                 info = self.server.discovery.endpoint_info()
                 memory.seed_instrument(ToolCatalog.from_info(info), stem=bool(devices_of_kind(info, "stem")))
@@ -51,6 +52,17 @@ class MemoryTools:
         found = memory.notes(request, max(0, min(int(budget), MAX_BUDGET_CHARS)))
         return {"notes": [{"source": source, "text": text} for source, text in found],
                 "text": "\n".join(f"[{source}] {text}" for source, text in found)}
+
+    def instrument_notes(self) -> dict[str, str] | None:
+        """The notes file mcp.instrument_notes names, read now on this machine, as {source, text} (endpoint_info serves
+        it so an agent elsewhere reads the text, not a path); None when the config names none."""
+        path = self.server.config.instrument_notes
+        if not path:
+            return None
+        try:
+            return {"source": Path(path).name, "text": Path(path).read_text(encoding="utf-8")}
+        except OSError as exc:
+            return {"source": Path(path).name, "text": "", "problem": f"{type(exc).__name__}: {exc}"}
 
 
 def register(server: MCPServer, cfg: ServerConfig) -> MemoryTools:

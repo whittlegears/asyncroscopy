@@ -127,16 +127,16 @@ The agent keeps notes as plain Markdown in `$ASYNCROSCOPY_AGENT_MEMORY` (default
 
 | File | What | Written by |
 | :-- | :-- | :-- |
-| `instruments/<simulated or hardware>_<stack>.md` | What one stack (the endpoint's `stack_id`) is: devices, jobs, conventions, limits, samples | Seeded from that stack's tool list by the first general or team run, or the first `notes_for` call; then you |
-| `LESSONS.md` | One dated line per lesson ("- 2026-10-28: ...") | A goal run that was not met; you |
-| `experiments/<date>_<run>.md` | Request, goal, steps, keys produced, outcome, issues | Every goal run |
+| `stacks/<simulated or hardware>_<stack>/INSTRUMENT.md` | What one stack (the endpoint's `stack_id` and `simulated`) is: devices, jobs, conventions, limits, samples | Seeded from that stack's tool list by the first general or team run, or the first `notes_for` call; then you |
+| `stacks/<...>/LESSONS.md` | One dated line per lesson ("- 2026-10-28: ...") | A goal run that was not met; you |
+| `stacks/<...>/experiments/<date>_<run>.md` | Request, goal, steps, keys produced, outcome, issues | Every goal run |
 | `skills/<name>/SKILL.md` | Skills learned from successful runs | Goal runs that were met, with `ASYNCROSCOPY_LEARN_SKILLS` on (drafts) |
 
 Once per run the sections that share the most words with the request are added to the prompt, at most about 1500 characters: never the whole folder. Data keys, map keys and ids in them are replaced by placeholders, so an agent never takes an earlier run's key for this one's.
 
-Instrument notes follow the stack: a twin's notes are never read for a real instrument, nor one stack's for another. `INSTRUMENT.md` at the top of the folder names no stack, so only a program that knows no endpoint reads it; move what is true of a stack into that stack's file.
+Notes, lessons and experiment pages follow the stack: a twin's are never read for a real instrument, nor one stack's for another. `INSTRUMENT.md`, `LESSONS.md` and `experiments/` at the top of the folder name no stack, so only a program that knows no endpoint reads them, and a stack says once that it does not; move what is true of a stack into that stack's folder. Learned skills (`skills/`) are kept for every stack: each is a draft until a person promotes it.
 
-A stack's MCP config names its own notes kept in the repository with `mcp.instrument_notes` (for example `configs/instrument_notes/spectra300.md`); the endpoint reports it in `endpoint_info` as `instrument_notes`, agents read it as well, and no notes are seeded for that stack then. `$ASYNCROSCOPY_INSTRUMENT_NOTES` does the same for every stack a process serves, when the config names none.
+A stack's MCP config names its own notes kept in the repository with `mcp.instrument_notes` (for example `configs/instrument_notes/spectra300.md`); the endpoint serves its text in `endpoint_info` as `instrument_notes` ({source, text}), agents read that text (never a path on the endpoint's machine), and no notes are seeded for that stack then. `$ASYNCROSCOPY_INSTRUMENT_NOTES` does the same for every stack a process serves, when the config names none.
 
 Other agent programs read the same notes through the endpoint's `notes_for(request, budget)` tool (read only, not given to models): it returns the matching sections chosen the same way, as `notes` (`source`, `text`, best first) and `text`, with keys already replaced. On a stack with no notes yet it seeds that stack's notes first. Angstrom adds what it returns to each request.
 
@@ -191,7 +191,7 @@ A learned skill file that cannot be read is reported by `list` (exit code 1), no
 
 ## For a hackathon team
 
-1. Copy `docs/Operation/templates/INSTRUMENT.md` into your repository (for example `configs/instrument_notes/<instrument>.md`) and name it in your MCP config as `mcp.instrument_notes`, so the notes are versioned with your code (or start the stack and run one agent request: it seeds `outputs/agent_memory/instruments/<stack>.md` from your tool list). Fill in your limits, units and samples, in the words your requests will use.
+1. Copy `docs/Operation/templates/INSTRUMENT.md` into your repository (for example `configs/instrument_notes/<instrument>.md`) and name it in your MCP config as `mcp.instrument_notes`, so the notes are versioned with your code (or start the stack and run one agent request: it seeds `outputs/agent_memory/stacks/<stack>/INSTRUMENT.md` from your tool list). Fill in your limits, units and samples, in the words your requests will use.
 2. Write a skill for your instrument's main procedure: copy `docs/Operation/templates/SKILL.md` into `asyncroscopy/skills/<name>/` (or a folder in `ASYNCROSCOPY_SKILLS_PATH`), set `keywords`, `requires`, `tools` and `acts`, list the steps, and check it with `python -m asyncroscopy.agents.skills lint <path>`. Agents get it as soon as a request matches.
 3. Run your workflow as a goal on the twin (`--goal`); look at the experiment page, the lesson or the learned draft it leaves, and promote drafts you agree with.
 

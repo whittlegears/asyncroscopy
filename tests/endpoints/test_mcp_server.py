@@ -599,7 +599,7 @@ class TestMCPRegistration:
         server = MCPServer("test", "localhost", 1234, **mcp_kwargs(), verbose=False)
         assert server.memory.notes_for("map with eds") == {"notes": [], "text": ""}
 
-        memory = Memory.from_env()
+        memory = Memory.from_env({"stack_id": server.stack_id, "simulated": False})  # lessons are kept per stack
         memory.add_lesson("Mapper plans need fov_m below 1e-6 on this twin")
         memory.add_lesson("Laser power above 10 mW burns graphene")
         found = server.memory.notes_for("run a Mapper plan with a large fov_m")
@@ -619,7 +619,7 @@ class TestMCPRegistration:
             "run_job": {}}}
         monkeypatch.setattr(server.discovery, "endpoint_info", lambda: info)
         found = server.memory.notes_for("which job devices run a Mapper plan")
-        notes = tmp_path / "memory" / "instruments" / "hardware_tango_localhost_1234.md"  # this stack's own, never a twin's
+        notes = tmp_path / "memory" / "stacks" / "hardware_tango_localhost_1234" / "INSTRUMENT.md"  # this stack's own, never a twin's
         assert notes.exists() and "Mapper" in notes.read_text(encoding="utf-8") and "tango://localhost:1234 (hardware)" in notes.read_text(encoding="utf-8")
         assert found["notes"] and found["notes"][0]["source"] == notes.name
         notes.write_text("# Instrument\n\n## Limits\n\n- a person's own words\n", encoding="utf-8")

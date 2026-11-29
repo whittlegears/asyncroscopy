@@ -197,6 +197,8 @@ class GoalGraph:
         calls = [Call.from_dict(c) for c in state.get("trace", [])]
         run_id = state.get("run_id") or uuid.uuid4().hex[:12]
         try:
+            # This stack's pages and lessons, never a twin's for a real instrument (the worker read endpoint_info).
+            self.memory = self.memory.scoped(self.config.known_info())
             outcome = "met" if verdict["met"] else ("stopped: " + verdict["over_budget"] if verdict["over_budget"] else "not met")
             self.memory.record_experiment(
                 run_id, self.goal.statement, self.goal.describe(), [f"{c.name}{' (failed)' if c.error else ''}" for c in calls],

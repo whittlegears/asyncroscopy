@@ -23,7 +23,7 @@ from asyncroscopy.core.names import endpoint_urls  # noqa: E402
 from asyncroscopy.mcp.endpoint_auth import AuthSettings, is_loopback, remote_without_auth  # noqa: E402
 from asyncroscopy.safety.permissions import default_approval_ttl_s  # noqa: E402
 from asyncroscopy.utils.process_manager import ManagedProcess, ProcessManager, listening_pids, python_command, stop_on_termination  # noqa: E402
-from startup_scripts.config_schema import ConfigError, Setting, fill_placeholders, read_settings  # noqa: E402
+from startup_scripts.config_schema import ConfigError, Setting, fill_placeholders, read_config, read_settings  # noqa: E402
 from startup_scripts.lifecycle import add_lifecycle_args, install_shutdown_handlers  # noqa: E402
 
 # The config the GUI opens first. The launcher itself needs --yaml: it never picks an instrument for you.
@@ -112,6 +112,8 @@ class MCPConfig:
     # beam_path {"state_command", "state_from", "blocked_when"}, checked before each acquisition (None: the packaged defaults).
     argument_hints: dict[str, dict] = field(default_factory=dict)
     beam_path: dict | None = None
+    # acquisition_time {"limit_s", "estimates"}: acquisitions estimated to take longer are refused (None: no estimates).
+    acquisition_time: dict | None = None
     # mcp.command_timeout_s: how long one device command may take. None means the server's default (COMMAND_TIMEOUT_MILLIS).
     command_timeout_s: float | None = None
     # mcp.instrument_notes: the stack's instrument notes file, which notes_for reads and endpoint_info reports. '' means
@@ -201,28 +203,52 @@ def _instrument_notes(mcp: dict, path) -> str:
     name = mcp.get('instrument_notes')
     if not name:
         return ''
-    file = Path(name) if Path(name).is_absolute() else PROJECT_DIR / name
+    file = _project_file(name)
     if not file.is_file():
         raise ConfigError([f'{path}: mcp.instrument_notes {name}: no such file (looked for {file})'])
     return str(file)
 
 
+def _project_file(name: str) -> Path:
+    return Path(name) if Path(name).is_absolute() else PROJECT_DIR / name
+
+
+def _device_tools(mcp: dict, attribute_tools: list[str], path) -> dict:
+    """attribute_tools and descriptions: from the file mcp.device_tools names (relative paths from the project
+    directory), which every endpoint of one stack names, or from this config itself; not both."""
+    name = mcp.get('device_tools')
+    if not name:
+        return {'attribute_tools': attribute_tools, 'descriptions': {str(k): str(v) for k, v in (mcp.get('descriptions') or {}).items()}}
+    if attribute_tools or mcp.get('descriptions'):
+        raise ConfigError([f'{path}: attribute_tools and descriptions go in the file mcp.device_tools names ({name}), not in this config too'])
+    try:
+        raw = yaml.safe_load(_project_file(name).read_text(encoding='utf-8')) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise ConfigError([f'{path}: mcp.device_tools {name}: {exc}']) from exc
+    if not isinstance(raw, dict) or set(raw) - {'attribute_tools', 'descriptions'}:
+        raise ConfigError([f'{path}: mcp.device_tools {name} takes attribute_tools and descriptions, got {sorted(raw) if isinstance(raw, dict) else raw!r}'])
+    tools, texts = raw.get('attribute_tools') or [], raw.get('descriptions') or {}
+    if not isinstance(tools, list) or not isinstance(texts, dict):
+        raise ConfigError([f'{path}: mcp.device_tools {name}: attribute_tools is a list and descriptions a mapping'])
+    return {'attribute_tools': [str(t) for t in tools], 'descriptions': {str(k): str(v) for k, v in texts.items()}}
+
+
 def _preconditions(mcp: dict, path) -> dict:
     """argument_hints and beam_path from the file mcp.preconditions names (relative paths from the project directory),
     so every endpoint of one stack reads the same ones; none named: no hints and the packaged beam-path defaults."""
-    if 'argument_hints' in mcp or 'beam_path' in mcp:
-        raise ConfigError([f'{path}: argument_hints and beam_path go in the file mcp.preconditions names, shared by every endpoint of the stack'])
+    if {'argument_hints', 'beam_path', 'acquisition_time'} & set(mcp):
+        raise ConfigError([f'{path}: argument_hints, beam_path and acquisition_time go in the file mcp.preconditions names, shared by every endpoint of the stack'])
     name = mcp.get('preconditions')
     if not name:
-        return {'argument_hints': {}, 'beam_path': None}
-    file = Path(name) if Path(name).is_absolute() else PROJECT_DIR / name
+        return {'argument_hints': {}, 'beam_path': None, 'acquisition_time': None}
+    file = _project_file(name)
     try:
         raw = yaml.safe_load(file.read_text(encoding='utf-8')) or {}
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigError([f'{path}: mcp.preconditions {name}: {exc}']) from exc
-    if not isinstance(raw, dict) or set(raw) - {'argument_hints', 'beam_path'}:
-        raise ConfigError([f'{path}: mcp.preconditions {name} takes argument_hints and beam_path, got {sorted(raw) if isinstance(raw, dict) else raw!r}'])
-    return {'argument_hints': dict(raw.get('argument_hints') or {}), 'beam_path': raw.get('beam_path')}
+    if not isinstance(raw, dict) or set(raw) - {'argument_hints', 'beam_path', 'acquisition_time'}:
+        raise ConfigError([f'{path}: mcp.preconditions {name} takes argument_hints, beam_path and acquisition_time, got {sorted(raw) if isinstance(raw, dict) else raw!r}'])
+    return {'argument_hints': dict(raw.get('argument_hints') or {}), 'beam_path': raw.get('beam_path'), 'acquisition_time': raw.get('acquisition_time')}
 
 
 def _packaged_approvals(path) -> dict[str, list[str]]:
@@ -267,13 +293,7 @@ def _translate_old_keys(mcp: dict, path) -> None:
 
 
 def load_config(path: Path) -> Config:
-    if not path.exists():
-        raise FileNotFoundError(f'Config file not found: {path}')
-    try:
-        raw = yaml.safe_load(path.read_text(encoding='utf-8')) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigError([f'{path.name} is not valid YAML: {exc}']) from exc
-    raw = fill_placeholders(raw)
+    raw = fill_placeholders(read_config(path))  # with its extends: chain merged in, as run_servers reads a stack config
     values = read_settings(raw, SETTINGS)
     _translate_old_keys(raw['mcp'], path)
     needs_approval = values['mcp.needs_approval'] or raw['mcp'].get('needs_approval') or {}  # the packaged one when none is given
@@ -295,8 +315,7 @@ def load_config(path: Path) -> Config:
             blocked_classes=values['mcp.blocked_classes'],
             needs_approval={key: [str(name) for name in names] for key, names in needs_approval.items()},
             include_only_functions=values['mcp.include_only_functions'],
-            attribute_tools=values['mcp.attribute_tools'],
-            descriptions={str(k): str(v) for k, v in (mcp.get('descriptions') or {}).items()},
+            **_device_tools(mcp, values['mcp.attribute_tools'], path),
             tool_log=values['mcp.tool_log'] or '',
             endpoint_role=str(mcp.get('endpoint_role', 'agent')),
             risk={str(k): str(v) for k, v in ((mcp.get('safety') or {}).get('risk') or {}).items()},
@@ -425,6 +444,8 @@ def build_command(config: Config) -> list[str]:
         command.extend(['--argument-hints-json', json.dumps(config.mcp.argument_hints)])
     if config.mcp.beam_path is not None:
         command.extend(['--beam-path-json', json.dumps(config.mcp.beam_path)])
+    if config.mcp.acquisition_time is not None:
+        command.extend(['--acquisition-time-json', json.dumps(config.mcp.acquisition_time)])
     never = {k: list(v) for k, v in config.mcp.never.items()}
     if config.mcp.endpoint_role == 'agent':  # an older config's blocked_functions hide commands from agents only
         for dev_class, commands in config.mcp.agent_never.items():

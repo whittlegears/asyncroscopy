@@ -147,7 +147,9 @@ def test_the_config_describes_what_the_old_device_does_not_and_warns_of_a_key_fo
 
 def test_the_spectrum_tool_says_what_it_takes_and_that_initialize_eels_sets_spectroscopy_mode(bridge):
     # The 06937bd device serves no action_hints, so the bridge adds no local docs: the stack's mcp.descriptions say it.
-    shipped = yaml.safe_load((Path(__file__).parents[2] / "configs" / "mcp.yaml").read_text(encoding="utf-8"))["mcp"]["descriptions"]
+    from startup_scripts import run_mcp
+
+    shipped = run_mcp.load_config(Path(__file__).parents[2] / "configs" / "mcp.yaml").mcp.descriptions  # from its mcp.device_tools file
     description = asyncio.run(tools_of(bridge(descriptions=shipped)))["EELS_acquire_eels_spectrum"].description
     assert "exposure_time and number_of_frames" in description and "initialize_eels" in description
     assert "stop" not in description  # the 06937bd device has no stop hold
