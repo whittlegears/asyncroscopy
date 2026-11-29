@@ -197,10 +197,14 @@ class PermissionStore:
             return dict(found)
 
     def pending(self) -> list[dict[str, Any]]:
+        # The operator's GUI polls this; write only when an expired request was removed, so a poll does not hold the
+        # lock for a rewrite the agent endpoint's approval checks wait on.
         with self._locked():
             state = self._read(self.state_path)
+            held = len((state.get(self.stack_id) or {}).get("requests") or {})
             requests = self._live_requests(state)
-            self._write(self.state_path, state)
+            if len(requests) != held:
+                self._write(self.state_path, state)
         shown = ("request_id", "tool", "arguments", "acts", "risk", "requested_at", "expires_at", "requested_by")
         return [{k: r.get(k) for k in shown} for r in sorted(requests.values(), key=lambda r: r["requested_at"]) if r["status"] == "pending"]
 

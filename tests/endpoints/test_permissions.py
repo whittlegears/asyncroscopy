@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import threading
 import time
@@ -123,6 +124,20 @@ def test_held_calls_and_approvals_expire(tmp_path):
     assert store.request("T", {"a": 1}, True, "high", "me")["status"] == "pending"
     with pytest.raises(ValueError, match="no pending request"):
         store.approve(renewed["request_id"])
+
+
+def test_pending_writes_the_state_file_only_when_a_request_expired(tmp_path):
+    now = [1_800_000_000.0]
+    store = PermissionStore(tmp_path / "permissions.json", "tango://h:1", approval_ttl_s=600, clock=lambda: now[0])
+    held = store.request("T", {"a": 1}, True, "high", "me")
+    old = 1_000_000_000
+    os.utime(store.state_path, (old, old))
+    assert [p["request_id"] for p in store.pending()] == [held["request_id"]]
+    assert store.state_path.stat().st_mtime == old
+    now[0] += 601
+    assert store.pending() == []
+    assert store.state_path.stat().st_mtime != old
+    assert json.loads(store.state_path.read_text(encoding="utf-8"))["tango://h:1"]["requests"] == {}
 
 
 def test_never_cannot_be_set_and_disconnect_is_never_run(stack):
