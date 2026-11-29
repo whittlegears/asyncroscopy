@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from asyncroscopy.data import views
+from asyncroscopy.instruments.scanning_beam_profile import ScanningBeamProfile
 from asyncroscopy.routines.beam import beam_path_open, beam_path_shut
 from asyncroscopy.workflows.blocks import BlockContext, BlockFailed
 from asyncroscopy.workflows.runner import run_workflow
@@ -270,6 +273,31 @@ def test_an_image_with_no_finite_pixel_fails_in_words_and_some_nan_pixels_do_not
     signal: dict = {}
     checked(stored(HAADF=pixels), {"detectors": [], "dark_std": {"haadf": 4.2}}, signal)
     assert signal["in_a_row"] == 0
+
+
+def mapper_profile(readings: dict) -> ScanningBeamProfile:
+    """The Mapper's scanning-beam profile over an instrument whose get_parameters gives ``readings``."""
+    scope = SimpleNamespace(get_parameters=lambda: json.dumps(readings))
+    return ScanningBeamProfile(SimpleNamespace(instrument=lambda: scope))
+
+
+@pytest.mark.parametrize("changed, said", [({"column_valves": "NotAllowed"}, "column valves are NotAllowed"),
+                                           ({"is_accelerator_on": False}, "accelerator is off"),
+                                           ({"beam_stopper": "Inserted"}, "beam stopper is Inserted"),
+                                           ({"screen": "Inserted"}, "screen is Inserted")])
+def test_the_mapper_does_not_start_while_any_beam_path_reading_is_shut(changed, said):
+    with pytest.raises(RuntimeError, match=f"the map cannot start: .*{said}"):
+        mapper_profile({**OPEN, **changed}).check_start({"resolved_plan": {}})
+
+
+def test_the_mapper_starts_with_a_reading_not_reported_and_notes_it():
+    profile, job = mapper_profile(OLD_SERVER), {"resolved_plan": {}}  # the old server reports no screen
+    profile.check_start(job)
+    profile.check_start(job)  # a resume adds the note once
+    assert len(job["notes"]) == 1 and "does not report screen" in job["notes"][0]
+    job = {"resolved_plan": {}}
+    mapper_profile(OPEN).check_start(job)
+    assert "notes" not in job
 
 
 def test_a_resume_matches_the_setting_without_case_and_names_a_detector_it_lost():
