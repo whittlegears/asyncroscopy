@@ -184,7 +184,7 @@ core  <-  contracts / trace / data / safety  <-  instruments / jobs  <-  mcp  <-
 * `agents/` holds everything tuned to a model: graphs (`mapping`, `general`, `team`, `goal`,
   `swarm`), middleware, `guidance.py`, `catalog.py` (what each tool is, read from the endpoint's
   `endpoint_info` once per run) and `profiles/` (model-specific data, the team graph's tool split
-  among it). The agent MCP server (`mcp/agent_mcp_server.py`) imports the agent layer only when it
+  among it). The workflow server (`mcp/agent_mcp_server.py`) imports the agent layer only when it
   starts.
 * The analysis MCP server is pyTEMlib's (`python -m pytemlib_mcp.analysis_server`, started by
   `startup_scripts/run_pytemlib.py`): it stores, schedules and serves pyTEMlib's `image_tools`

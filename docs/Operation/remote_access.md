@@ -60,7 +60,7 @@ Without `auth`, nothing changes: no token is asked for, and the caller is the se
 
 ## Host and Origin checks
 
-Every MCP HTTP endpoint (`run_mcp.py`'s agent, operator and monitor endpoints; `run_llm.py`'s agent server and
+Every MCP HTTP endpoint (`run_mcp.py`'s agent, operator and monitor endpoints; `run_llm.py`'s workflow server and
 workflow operator endpoint) answers only requests whose `Host` header, and `Origin` header when there is one, names
 the bind host, `localhost`, `127.0.0.1` or `::1`; with `http_host: 0.0.0.0`, also this computer's own name and
 addresses. Anything else gets HTTP 403 before the MCP handler sees it, so a web page whose domain is made to resolve to

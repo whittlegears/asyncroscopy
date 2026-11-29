@@ -187,7 +187,7 @@ def test_run_mcp_builds_server_command(fake_uv):
 def test_load_agent_config():
     config = run_llm.load_config(run_llm.PROJECT_DIR / "configs" / "gemma-llm.yaml")
 
-    assert config.agent.name == "Asyncroscopy_Agent_MCP"
+    assert config.agent.name == "Asyncroscopy_Workflow_MCP"
     assert config.agent.transport == "streamable-http"
     assert config.agent.http_port == 8002
     assert config.agent.model == "gemma4:31b"
@@ -272,6 +272,22 @@ def test_run_llm_starts_the_workflow_operator_endpoint_on_loopback_only(tmp_path
         path = tmp_path / "operator.yaml"
         path.write_text(f"agent: {{name: W, transport: streamable-http, {text}, http_port: 8004}}", encoding="utf-8")
         with pytest.raises(run_llm.ConfigError, match=problem):
+            run_llm.load_config(path)
+
+
+def test_run_llm_passes_the_workflow_operator_port_and_the_default_stack_needs_no_separate_operator(tmp_path):
+    from asyncroscopy.mcp.agent_mcp_server import parse_args
+
+    default = run_llm.load_config(run_llm.PROJECT_DIR / "configs" / "gemma-llm.yaml")
+    assert default.agent.urls["workflow_operator"] is None  # the agent server starts its own
+    assert parse_args(run_llm.build_command(default)[run_llm.build_command(default).index("--name"):]).workflow_operator_port == 0
+    path = tmp_path / "agent.yaml"
+    path.write_text("agent: {name: A, transport: streamable-http, http_host: 127.0.0.1, http_port: 9100, workflow_operator_port: 9101}", encoding="utf-8")
+    command = run_llm.build_command(run_llm.load_config(path))
+    assert parse_args(command[command.index("--name"):]).workflow_operator_port == 9101
+    for port in (9100, 70000, -1):
+        path.write_text(f"agent: {{name: A, transport: streamable-http, http_host: 127.0.0.1, http_port: 9100, workflow_operator_port: {port}}}", encoding="utf-8")
+        with pytest.raises(run_llm.ConfigError, match="workflow_operator_port"):
             run_llm.load_config(path)
 
 

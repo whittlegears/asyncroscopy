@@ -48,7 +48,6 @@ mcp:
   # server that holds the images and maps, and the agent server that runs workflows. Leave one out when it does not run.
   urls:
     agent_server: http://127.0.0.1:8002/mcp
-    workflow_operator: http://127.0.0.1:8004/mcp
     tiled: http://127.0.0.1:9091
     analysis: http://127.0.0.1:8003/mcp
   # The same checks before a device call as the agent endpoint (configs/mcp.yaml). On the twin only the

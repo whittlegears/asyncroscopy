@@ -1,6 +1,9 @@
-# Asyncroscopy Agent MCP Server
+# Asyncroscopy Workflow Server
 
-The agent MCP server exposes the LLM agent swarm as MCP tools. It is how clients drive the LLM.
+The workflow server runs the workflows and serves their tools. It also exposes the LLM agent swarm as MCP tools.
+It was called the agent MCP server. Its module (`asyncroscopy/mcp/agent_mcp_server.py`), its launcher
+(`startup_scripts/run_llm.py`), its config keys (`agent:`) and its `endpoint_info.role` (`"agent_server"`) keep their
+names for now.
 
 `asyncroscopy/agents/graphs/swarm.py` holds the swarm, beside the other agent graphs, and
 `asyncroscopy/mcp/agent_mcp_server.py` wraps it in FastMCP. The server imports the agent layer only
@@ -42,7 +45,7 @@ If the agent runs on another computer, set `agent.mcp_urls` to the instrument MC
 
 ```yaml
 agent:
-  name: Asyncroscopy_Agent_MCP
+  name: Asyncroscopy_Workflow_MCP
   transport: streamable-http
   http_host: 0.0.0.0
   http_port: 8002
@@ -58,11 +61,15 @@ agent:
       tools: ["list_devices"]
 ```
 
-Workflows (`asyncroscopy/workflows`, for example the `map_grid` map) run in the agent's own process, and only there; `workflows: false` (under `agent:`, or `--no-workflows`) switches them off: `list_workflows`, `run_workflow`, `workflow_status`, `stop_workflow` and the rest are offered by this server and to the swarm's agents (give an agent `tools: ["*workflow*"]`). A map then needs three processes: the instrument's MCP endpoint, this agent server, and the pyTEMlib MCP server that stitches (`startup_scripts/run_pytemlib.py`). Workflows drive the first of `mcp_urls`. `workflows_hardware: true` also runs them on a stack that is not simulated; it needs `http_host: 127.0.0.1`, because this server has no login.
+Workflows (`asyncroscopy/workflows`, for example the `map_grid` map) run in the agent's own process, and only there; `workflows: false` (under `agent:`, or `--no-workflows`) switches them off: `list_workflows`, `run_workflow`, `workflow_status`, `stop_workflow` and the rest are offered by this server and to the swarm's agents (give an agent `tools: ["*workflow*"]`). A map then needs three processes: the instrument's MCP endpoint, this workflow server, and the pyTEMlib MCP server that stitches (`startup_scripts/run_pytemlib.py`). Workflows drive the first of `mcp_urls`. `workflows_hardware: true` also runs them on a stack that is not simulated; it needs `http_host: 127.0.0.1`, because this server has no login.
 
-A person reviews, approves and rejects workflows through a second, separate endpoint of this module, the workflow
-operator endpoint (`agent.endpoint_role: operator`, `configs/workflow_operator.yaml`, port 8004). It has no swarm and
-no model, and the agent server above never offers its tools; [Workflow approval](workflow_approval.md) is its contract.
+A person reviews, approves and rejects workflows through a second endpoint, the workflow operator endpoint. This
+server starts it in its own process, on a separate loopback port (`agent.workflow_operator_port`; `0`, the default,
+takes a free port), with the same workflow library and runs. `endpoint_info` gives its URL as
+`urls.workflow_operator` and marks it in `operator_endpoints` as an endpoint for apps, not models. It has no swarm and
+no model, and the agent endpoint never offers its tools. When `agent.urls.workflow_operator` names one that is already
+running (`configs/workflow_operator.yaml`, `agent.endpoint_role: operator`), this server does not start its own.
+[Workflow approval](workflow_approval.md) is its contract.
 
 `mcp_urls` is the only link to the instrument stack. `use_init_chat_model: true` initializes through LangChain's `init_chat_model` using `model` and `model_provider` instead of a local Ollama model.
 

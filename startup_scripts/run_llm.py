@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Start the asyncroscopy agent MCP server from an explicit YAML config."""
+"""Start the asyncroscopy workflow server (the agent MCP server module, which keeps its name for now) from an explicit YAML config."""
 
 from __future__ import annotations
 
@@ -37,18 +37,18 @@ def agent_extras_installed() -> bool:
     return all(importlib.util.find_spec(name) is not None for name in AGENT_EXTRA_MODULES)
 
 
-TITLE = 'Asyncroscopy Agent Startup'
+TITLE = 'Asyncroscopy Workflow Server Startup'
 LAUNCHER = 'startup_scripts/run_llm.py'
 SETTINGS = [
-    Setting('agent.name', required=True, section='Agent MCP server', label='Name'),
-    Setting('agent.transport', required=True, section='Agent MCP server', choices=('streamable-http',)),
-    Setting('agent.http_host', required=True, section='Agent MCP server', label='HTTP host'),
-    Setting('agent.http_port', 'int', required=True, section='Agent MCP server', label='HTTP port'),
-    Setting('agent.mcp_urls', 'list', [], section='Agent MCP server', label='Tool MCP URLs'),
-    Setting('agent.urls', 'yaml', {}, section='Agent MCP server', label='Endpoint URLs'),
-    Setting('agent.allow_remote_bind', 'bool', False, section='Agent MCP server', label='Allow a non-loopback HTTP host',
-            help='The agent server has no login, so it refuses an HTTP host other than 127.0.0.1 unless this is on (--allow-remote-bind).'),
-    Setting('agent.allowed_hosts', 'list', [], section='Agent MCP server', label='Allowed hosts',
+    Setting('agent.name', required=True, section='Workflow server', label='Name'),
+    Setting('agent.transport', required=True, section='Workflow server', choices=('streamable-http',)),
+    Setting('agent.http_host', required=True, section='Workflow server', label='HTTP host'),
+    Setting('agent.http_port', 'int', required=True, section='Workflow server', label='HTTP port'),
+    Setting('agent.mcp_urls', 'list', [], section='Workflow server', label='Tool MCP URLs'),
+    Setting('agent.urls', 'yaml', {}, section='Workflow server', label='Endpoint URLs'),
+    Setting('agent.allow_remote_bind', 'bool', False, section='Workflow server', label='Allow a non-loopback HTTP host',
+            help='The workflow server has no login, so it refuses an HTTP host other than 127.0.0.1 unless this is on (--allow-remote-bind).'),
+    Setting('agent.allowed_hosts', 'list', [], section='Workflow server', label='Allowed hosts',
             help='Names besides the HTTP host and localhost that requests may give as Host or Origin, such as a proxy\'s.'),
     Setting('agent.model', default='gemma4:31b', section='Model'),
     Setting('agent.model_provider', default='ollama', section='Model', label='Provider'),
@@ -60,8 +60,11 @@ SETTINGS = [
                  'On a simulated stack only, unless the next setting is on.'),
     Setting('agent.workflows_hardware', 'bool', False, section='Workflows', label='Also on the real instrument',
             help='Run workflows on a stack that is not simulated. Needs HTTP host 127.0.0.1.'),
-    Setting('agent.endpoint_role', default='agent', section='Agent MCP server', label='Endpoint role', choices=('agent', 'operator'),
+    Setting('agent.endpoint_role', default='agent', section='Workflow server', label='Endpoint role', choices=('agent', 'operator'),
             help='operator: only the workflow review, approve and reject tools, for a person (no swarm, no model). Needs HTTP host 127.0.0.1.'),
+    Setting('agent.workflow_operator_port', 'int', 0, section='Workflows', label='Workflow approvals port',
+            help='The workflow server starts the workflow approvals endpoint (for apps, not models) on this loopback port; '
+                 '0: a free one. Not started when agent.urls.workflow_operator names one already running.'),
 ]
 
 
@@ -86,6 +89,7 @@ class AgentConfig:
     workflows: bool = True
     workflows_hardware: bool = False
     endpoint_role: str = "agent"
+    workflow_operator_port: int = 0
     allowed_hosts: list[str] = field(default_factory=list)
     allow_remote_bind: bool = False
     urls: dict[str, str | None] = field(default_factory=endpoint_urls)
@@ -115,13 +119,16 @@ def load_config(path: Path) -> Config:
     if values['agent.max_steps'] is not None and values['agent.max_steps'] < 1:
         problems.append('agent.max_steps must be at least 1')
     if values['agent.workflows_hardware'] and not is_loopback_host(str(values['agent.http_host'] or '')):
-        problems.append('agent.workflows_hardware needs agent.http_host 127.0.0.1: the agent server has no login, so on another '
+        problems.append('agent.workflows_hardware needs agent.http_host 127.0.0.1: the workflow server has no login, so on another '
                         'address anyone who reaches the port would run workflows on the real instrument')
     if values['agent.endpoint_role'] not in ('agent', 'operator'):
         problems.append(f"agent.endpoint_role must be agent or operator, not {values['agent.endpoint_role']!r}")
     elif values['agent.endpoint_role'] == 'operator' and not is_loopback_host(str(values['agent.http_host'] or '')):
         problems.append('agent.endpoint_role operator needs agent.http_host 127.0.0.1: it approves workflows for the real instrument '
                         'and has no login')
+    operator_port = values['agent.workflow_operator_port'] or 0
+    if not 0 <= operator_port <= 65535 or operator_port == values['agent.http_port']:
+        problems.append(f'agent.workflow_operator_port must be 0 (a free port) or a port up to 65535 other than agent.http_port, not {operator_port!r}')
     try:
         urls = endpoint_urls(values['agent.urls'], 'agent.urls')
     except ValueError as exc:
@@ -147,6 +154,7 @@ def load_config(path: Path) -> Config:
             workflows=bool(values['agent.workflows']) or bool(values['agent.workflows_hardware']),
             workflows_hardware=bool(values['agent.workflows_hardware']),
             endpoint_role=str(values['agent.endpoint_role']),
+            workflow_operator_port=int(operator_port),
             allowed_hosts=[str(host) for host in values['agent.allowed_hosts'] or []],
             allow_remote_bind=bool(values['agent.allow_remote_bind']),
             urls=urls,
@@ -184,6 +192,8 @@ def build_command(config: Config) -> list[str]:
     )
     if agent.endpoint_role != 'agent':
         command += ['--endpoint-role', agent.endpoint_role]
+    elif agent.workflow_operator_port:
+        command += ['--workflow-operator-port', str(agent.workflow_operator_port)]
     if agent.use_init_chat_model:
         command.append('--use-init-chat-model')
     if agent.allowed_hosts:
@@ -256,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
 
     command = build_command(config)
 
-    print(f'Starting agent MCP server {config.agent.name}')
+    print(f'Starting workflow server {config.agent.name}')
     print(f'  config:  {config.path}')
     print(f'  http:    http://{config.agent.http_host}:{config.agent.http_port}/mcp')
     print(f'  tools:   {", ".join(config.agent.mcp_urls) or "(none)"}')
@@ -268,13 +278,13 @@ def main(argv: list[str] | None = None) -> int:
         with ProcessManager(name=state_name) as manager:
             managed: ManagedProcess = manager.start_process(
                 key="agent_mcp",
-                label=f"Agent MCP Server ({config.agent.name})",
+                label=f"Workflow Server ({config.agent.name})",
                 command=command,
                 env=env,
                 stdout=None,
                 stderr=None,
             )
-            print("Agent MCP server started. Press Ctrl+C to terminate.")
+            print("Workflow server started. Press Ctrl+C to terminate.")
 
             # Loop with a timeout so Python catches SIGINT (Ctrl+C) on Windows
             while managed.running:
@@ -284,11 +294,11 @@ def main(argv: list[str] | None = None) -> int:
                     pass
             # The server stopped on its own. Fail so a supervisor sees it, as run_mcp.py does.
             code = managed.process.returncode
-            print(f"Agent MCP server exited with code {code}", file=sys.stderr)
+            print(f"Workflow server exited with code {code}", file=sys.stderr)
             return code or 1
 
     except KeyboardInterrupt:
-        print("\nShutting down agent MCP server...")
+        print("\nShutting down workflow server...")
 
     return 0
 
