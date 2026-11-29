@@ -27,5 +27,4 @@ mcp:
   urls:
     operator: null
     agent_server: null
-    workflow_operator: null
     tiled: null
