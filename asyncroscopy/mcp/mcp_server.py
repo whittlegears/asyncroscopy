@@ -39,6 +39,7 @@ from asyncroscopy.mcp import endpoint_auth, host_guard, local_docs
 from asyncroscopy.mcp.components import data_tools, discovery, estop, jobs, memory_tools, permissions, preconditions, reference_tools, skills_tools, trace_tools, turns
 from asyncroscopy.mcp.descriptors import DeviceInfo, ToolDescriptor, describe_command, describe_native, read_hints, rule_risk, with_config_args
 from asyncroscopy.mcp.limits import Limits
+from asyncroscopy.mcp.readback import ReadBack
 from asyncroscopy.mcp.interceptors import Call, Interceptor, run_call
 from asyncroscopy.safety.permissions import default_approval_ttl_s
 from asyncroscopy.safety.policy import (check_command_entries, check_overrides, hard_blocked, is_envelope_device, is_probe_device, is_read_only,
@@ -223,6 +224,7 @@ class MCPServer:
         self.permissions = permissions.register(self, cfg)
         self.argument_check = preconditions.register(self, cfg.beam_path)
         self.components = [self.data, self.skills, self.memory, self.reference, self.discovery, self.estop, self.jobs, self.traces, self.turns, self.permissions]
+        self.add_interceptor(ReadBack(self))  # a setting is read back after the call that set it
         self._simulated: bool | None = None
         self.auth = endpoint_auth.attach(self, auth)  # None without mcp.auth
         self.permissions.attach()

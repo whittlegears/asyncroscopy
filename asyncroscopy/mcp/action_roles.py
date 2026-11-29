@@ -77,3 +77,17 @@ def role_for(dev_class: str, command: str, *, envelope: bool = False, probe: boo
     if words and words[0] == "set":
         return "stage.move" if "stage" in w else "setting.set"
     return "other"
+
+
+# Roles of commands that change a setting the device can report; the MCP bridge reads each back after the call
+# (``asyncroscopy.mcp.readback``). Stage moves are left out: their read is stage.read and a job checks them.
+SETTER_ROLES = frozenset({"setting.set", "optics.fov", "optics.focus"})
+# First words of a command that reads one setting (get_fov reads what set_fov changes).
+READ_VERBS = frozenset({"get", "read"})
+# The rest of the name of a command that reads the whole device state as a JSON object (get_parameters, get_state).
+STATE_WORDS = frozenset({"parameters", "params", "state", "status", "settings", "config", "configuration"})
+
+
+def subject(command: str) -> list[str]:
+    """The words a command acts on, without its first verb: set_column_valves and get_column_valves give ["column", "valves"]."""
+    return _word_list(command)[1:]
