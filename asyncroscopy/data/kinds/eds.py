@@ -25,9 +25,7 @@ from asyncroscopy.data.views import (
     _png,
     _read,
     _real,
-    candidates_of,
     energy_axis,
-    is_tentative,
     line_kind,
     line_peaks as _line_peaks,
     register_kind,
@@ -108,7 +106,104 @@ def _name_peaks(rows: list[PeakRow], x: np.ndarray, y: np.ndarray, axis: Axis, s
     ]
     positions = [row[0] for row in noted if row[4] not in (WINDOW_RISE_NOTE, ZERO_PEAK_NOTE)]
     top = float(np.nanmax(x)) if x.size else math.inf
-    return [(e, net, sig, i, note or xray_candidates(e, _line_tolerance(e, axis, step), positions, top)) for e, net, sig, i, note in noted]
+    named = [(e, net, sig, i, note or xray_candidates(e, _line_tolerance(e, axis, step), positions, top)) for e, net, sig, i, note in noted]
+    counts = bool(y.size) and float(np.nanmin(y)) >= 0 and np.allclose(y, np.round(y))
+    return [(e, net, sig, i, note + (_evidence(e, net, note, x, y, positions, top) if counts else UNCHECKED + "the data are not integer counts")
+             if note_elements(note) else note) for e, net, sig, i, note in named]
+
+
+# Whether a peak's element is identified or only tentative (Newbury, Microsc. Microanal. 11 (2005) 545 and Scanning 31
+# (2009) 91; Goldstein et al., Scanning Electron Microscopy and X-ray Microanalysis, 4th ed. (2018)). An element is
+# tentative when (a) no other line of it confirms it: each other line of the same family (K-M3 for K-L3, the L-M and
+# L-N lines for L3-M5, ...) would, at its relative intensity, stay below the decision level, or should be there and is
+# not, and no main line of its other families has a found peak; or when (b) a line of another element lies within the
+# uncertainty of the peak's centroid, sqrt((FWHM / (2.355 sqrt(N_net)))^2 + calibration^2).
+TENTATIVE = "; tentative: "
+UNCHECKED = "; not checked: "
+DECISION_Z = 1.645  # Currie's critical level L_C for a false positive rate of 5 %
+CALIBRATION_EV = 5.0  # assumed standard error of the energy calibration; the data do not give it
+CENTROID_SIGMAS = 2.0  # lines within this many standard errors of the centroid are not told apart
+
+
+def _net_at(energy: float, x: np.ndarray, y: np.ndarray, peaks_ev: list[float]) -> tuple[float, float] | None:
+    """Net counts within +-FWHM/2 of ``energy`` and Currie's decision level for them. The background is the mean of
+    the side bands 1 to 3 FWHM away, without the channels within one FWHM of a found peak; the decision level counts
+    the error of that estimate (Currie 1968)."""
+    width, offset = float(eds_fwhm_ev(energy)), np.abs(x - energy)
+    clear = np.all([np.abs(x - p) > float(eds_fwhm_ev(p)) for p in peaks_ev], axis=0) if peaks_ev else True
+    inside, side = offset <= width / 2, (offset > width) & (offset <= 3 * width) & clear
+    if not inside.any() or not side.any():
+        return None
+    background = float(np.mean(y[side])) * int(inside.sum())
+    return float(y[inside].sum()) - background, DECISION_Z * math.sqrt(max(background, 1.0) * (1 + inside.sum() / side.sum()))
+
+
+def _peaks_of(lines: list[tuple[float, str, float]]) -> list[tuple[float, str, float]]:
+    """A family's lines as the detector sees them: lines nearer than half the line width make one peak, at the weighted
+    energy, named by its strongest line, with the summed relative intensity (K-L2 and K-L3 make one K-alpha peak)."""
+    groups: list[list[tuple[float, str, float]]] = []
+    for line in sorted(lines):
+        if groups and line[0] - groups[-1][-1][0] <= float(eds_fwhm_ev(line[0])) / 2:
+            groups[-1].append(line)
+        else:
+            groups.append([line])
+    return [(sum(e * w for e, _l, w in g) / sum(w for *_x, w in g), max(g, key=lambda r: r[2])[1], sum(w for *_x, w in g)) for g in groups]
+
+
+def _confirmation(element: str, energy: float, net: float, x: np.ndarray, y: np.ndarray, peaks_ev: list[float], top: float) -> str:
+    """"" when another peak of the family that makes this peak is found as strong as it should be, or the main line of
+    another of the element's families has a found peak (Fe K confirms Fe L); else why the element is not confirmed."""
+    lines = _lines_by_element()[element]
+    family = min(lines, key=lambda row: abs(row[0] - energy))[1][0]
+    for other in {l[0] for _e, l, _w in lines} - {family}:
+        main = max((row for row in lines if row[1][0] == other and row[0] <= top), key=lambda row: row[2], default=None)
+        if main is not None and abs(main[0] - energy) > float(eds_fwhm_ev(energy)) and _seen(main[0], peaks_ev):
+            return ""
+    peaks = _peaks_of([row for row in lines if row[1][0] == family])
+    made = min(peaks, key=lambda row: abs(row[0] - energy))
+    others = sorted((p for p in peaks if p is not made and x[0] <= p[0] <= top), key=lambda row: -row[2])
+    reason = f"{element}: no other line of {element} in the spectrum's range confirms {element} {made[1]}"
+    for e, line, weight in others:
+        found = _net_at(e, x, y, peaks_ev)
+        if found is None:
+            continue
+        expected, (got, level) = net * weight / made[2], found  # relative intensities as generated; detector efficiency left out
+        if expected >= level and got >= level:
+            return ""
+        if reason.endswith(f"confirms {element} {made[1]}"):  # the strongest confirming peak says why
+            reason = (f"{element}: {element} {line} at {e:.0f} eV would have about {expected:.0f} counts, below the decision level "
+                      f"{level:.0f}, so it cannot confirm" if expected < level else
+                      f"{element}: {element} {line} at {e:.0f} eV should have about {expected:.0f} counts and has {got:.0f}, "
+                      f"below the decision level {level:.0f}")
+    return reason
+
+
+def _evidence(energy: float, net: float, note: str, x: np.ndarray, y: np.ndarray, positions: list[float], top: float) -> str:
+    """The tentative part of an element peak's note ("" when every element it names is identified)."""
+    sigma = math.hypot(float(eds_fwhm_ev(energy)) / (2.355 * math.sqrt(max(net, 1.0))), CALIBRATION_EV)  # centroid error (eV)
+    reach = CENTROID_SIGMAS * sigma
+    near = {name.split(" ")[0] for e, name, w in _xray_lines()
+            if abs(e - energy) <= reach and not _unlikely_line(name, w, positions, top)}
+    reasons = []
+    for element in sorted(note_elements(note)):
+        rivals = sorted(near - {element})
+        if rivals:
+            reasons.append(f"{element}: a line of {', '.join(rivals)} is also within {reach:.0f} eV of the peak")
+        else:
+            reasons.append(_confirmation(element, energy, net, x, y, positions, top))
+    reasons = [r for r in reasons if r]
+    return TENTATIVE + "; ".join(reasons) if reasons else ""
+
+
+def candidates_of(note: str) -> str:
+    """A peak's note without the evidence after its candidate lines."""
+    return note.split("; ", 1)[0]
+
+
+def tentative_elements(note: str) -> set[str]:
+    """The elements a peak's note names as tentative."""
+    _, _, evidence = note.partition(TENTATIVE)
+    return {part.split(":", 1)[0] for part in evidence.split("; ") if ":" in part} if evidence else set()
 
 
 WINDOW_RISE_NOTE = "unidentified: a broad rise of the continuum (the detector window), not an X-ray line"
@@ -204,11 +299,13 @@ def _reading(rows: list[PeakRow], total: float) -> list[str]:
         # The ranking says which elements the peaks point to, strongest first.
         # It is still only a reading of the peaks, and a light element can hide.
         lines = [f"elements most consistent with these peaks (the share of the peak signal each one explains): {likely}"]
-        firm = set().union(*(note_elements(r[4]) for r in rows if not is_tentative(r[4])))
-        weak = sorted(set().union(*(note_elements(r[4]) for r in rows if is_tentative(r[4]))) - firm)
-        if weak:
-            lines.append(f"tentative, from weak peaks only (too few counts above the background to be sure): {', '.join(weak)}; "
-                         "say these are possible, not found, or acquire longer")
+        firm = set().union(*(note_elements(r[4]) - tentative_elements(r[4]) for r in rows if UNCHECKED not in r[4]))
+        weak = [part.split(" ")[0] for part in likely.split(", ") if part.split(" ")[0] not in firm]
+        if any(UNCHECKED in r[4] for r in rows):
+            lines.append("the identification check (confirming lines, overlaps) was not applied: the data are not integer counts")
+        elif weak:
+            lines.append(f"tentative, not identified (no other line of the element confirms it, or another element's line is as near; "
+                         f"see the notes): {', '.join(weak)}. Say these are possible, not found")
         return lines
     # Say so when no peak is a real line, or the data rows get read as lines.
     return [f"no X-ray line of any element detected above noise at this exposure (total {_fmt(total)} counts); "

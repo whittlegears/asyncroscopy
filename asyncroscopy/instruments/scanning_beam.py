@@ -54,6 +54,11 @@ BEAM_ADDRESSES = {
 DEFAULT_MIN_FOV = 1e-9
 DEFAULT_MAX_FOV = 1e-4
 DEFAULT_MAX_IMAGE_SHIFT = 1e-6  # metres per axis, well inside a Spectra's beam-shift range
+# The field moved since an image when its stage x, y or image shift moved by more than this share of the field of
+# view, its field of view by more than this share, its scan rotation by more than this (rad), or a tilt by FRAME_TILT_DEG.
+FRAME_TOLERANCE = 0.01
+FRAME_TILT_DEG = 0.1
+FRAMES_KEPT = 200  # images remembered, so a survey can come back to the field of an earlier tile and place the beam in it
 STAGE_ELEMENTS = ("x", "y", "z", "alpha", "beta")
 STAGE_UNITS = ("m", "m", "m", "deg", "deg")
 DETECTOR_TIMEOUT_MS = 12_000
@@ -261,6 +266,7 @@ class ScanningBeamInstrument(Instrument):
         self._stop_reason = getattr(self, "_stop_reason", "") or stop_latch.load(getattr(self, "instrument_id", None))  # only clear_stop releases it
         self._blank_count = getattr(self, "_blank_count", 0)
         self._read_cache: dict = {}
+        self._image_frames: list[dict] = []  # the images a beam point can refer to (remember_frame), last last; Init forgets them
 
     def _disconnect(self):
         self._microscope = None
@@ -496,26 +502,78 @@ class ScanningBeamInstrument(Instrument):
             detector_list = [str(self.default_scan_detector)]
         scan = self._detector_proxies.get('scan')
         region = list(check_scan(scan.imsize, scan.dwell_time, list(scan.scan_region)))  # a bad scan is refused before it reaches the instrument
-        key = self._acquire_scanned_image(scan.imsize, scan.dwell_time, detector_list, region, scan.output_format)
-        self._image_frame = (key, region)  # the part of the field that a later beam point can refer to
+        return self.remember_frame(self._acquire_scanned_image(scan.imsize, scan.dwell_time, detector_list, region, scan.output_format), region)
+
+    def _frame_state(self) -> dict:
+        """Where the field is now: field of view, stage, image shift and scan rotation; None for what cannot be read."""
+        state = {}
+        for name, read in (("fov", self._get_fov), ("stage", self._get_stage), ("shift", self._get_image_shift), ("rotation", self._scan_rotation_rad)):
+            try:
+                value = read()
+                state[name] = None if value is None else np.atleast_1d(np.asarray(value, dtype=np.float64))
+            except Exception:  # a backend without an image shift or a known scan rotation
+                state[name] = None
+        return state
+
+    def remember_frame(self, key: str, region: list[float]) -> str:
+        """Record the image that a later beam point refers to: its key, the part of the field it covers ([left, top,
+        width, height]) and where the field was. Every acquisition that gives an image of the field calls it."""
+        frames = getattr(self, "_image_frames", [])
+        self._image_frames = [*frames, {"key": key, "region": [float(v) for v in region], "state": self._frame_state()}][-FRAMES_KEPT:]
         return key
 
-    @command(dtype_in=DevVarFloatArray, dtype_out=None, doc_in=':param position: [x, y] as fractions of the current image, each from 0 to 1: x from the left edge, y from the top; '
+    def _frame_here(self) -> tuple[dict | None, str]:
+        """The latest image taken with the field where it is now, and "". With none: None, and what changed since the last
+        image ("" when no image was taken)."""
+        frames, now = getattr(self, "_image_frames", []), self._frame_state()
+        here = next((f for f in reversed(frames) if not self._frame_change(f, now)), None)
+        return (here, "") if here is not None or not frames else (None, self._frame_change(frames[-1], now))
+
+    @staticmethod
+    def _frame_change(frame: dict, now: dict) -> str:
+        """What moved the field between ``frame`` and ``now`` ("" when nothing did, or when the field of view cannot be read)."""
+        then = frame["state"]
+        if then["fov"] is None or now["fov"] is None:
+            return ""
+        size = float(then["fov"][0])
+        changed = ["the field of view"] if abs(float(now["fov"][0]) - size) > FRAME_TOLERANCE * size else []
+        for name, said, limit in (("stage", "the stage", FRAME_TOLERANCE * size), ("shift", "the image shift", FRAME_TOLERANCE * size),
+                                  ("rotation", "the scan rotation", FRAME_TOLERANCE)):
+            a, b = then[name], now[name]
+            if a is None or b is None or a.shape != b.shape:
+                continue
+            # x and y in the field; the stage's z does not move the image; its tilts (elements 3 and 4) are in degrees
+            if np.any(np.abs(a[:2] - b[:2]) > limit) or (name == "stage" and np.any(np.abs(a[3:5] - b[3:5]) > FRAME_TILT_DEG)):
+                changed.append(said)
+        return ", ".join(changed)
+
+    @command(dtype_in=DevVarFloatArray, dtype_out=None, doc_in=':param position: [x, y] as fractions of the last image, each from 0 to 1: x from the left edge, y from the top; '
                     '[0.5, 0.5] is the centre. Not metres and not pixels: a feature at column c, row r of a W x H image is [c / W, r / H].',
              risk="high", role="beam.place", routine=True)
     @hardware_call()
     def place_beam(self, position: list[float]) -> None:
-        """Park the beam at a point of the current image for a spectrum: [x, y] as fractions of the image from 0 to 1
-        (x from the left, y from the top; [0.5, 0.5] is the centre), not metres. Take an image first and do not move
-        the stage or change the field of view in between."""
+        """Park the beam at a point of the last image for a spectrum: [x, y] as fractions of the image from 0 to 1
+        (x from the left, y from the top; [0.5, 0.5] is its centre), not metres: the latest image taken with the field
+        where it is now. Refused when the stage, field of view, image shift or scan rotation changed since the last image
+        and no image was taken there (take a new image); [0.5, 0.5] is then the field's centre."""
         x, y = (float(v) for v in list(position)[:2])
         if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
             # Agents pass stage coordinates in metres here, so say what the command takes and how to reach a stage point.
             raise ValueError(
-                f"place_beam takes [x, y] as fractions of the current image (0 to 1, [0.5, 0.5] is the centre), got [{x:g}, {y:g}]. "
+                f"place_beam takes [x, y] as fractions of the last image (0 to 1, [0.5, 0.5] is its centre), got [{x:g}, {y:g}]. "
                 "To put the beam on a stage point given in metres (a find_features x_m, y_m), call place_beam_at with it."
             )
-        self._place_in_frame("place_beam", [x, y])
+        frame, changed = self._frame_here()
+        if frame is None and (not changed or (x, y) == (0.5, 0.5)):
+            # No image yet: fractions of the whole field. The field's centre is the stage plus the image shift, whatever an image showed.
+            self._place_beam([x, y])
+            return
+        if frame is None:
+            raise ValueError(f"place_beam takes fractions of the last image, {self._image_frames[-1]['key']}, but {changed} changed "
+                             "since it, so they no longer point at the same place. Take a new image and read the point off it, or "
+                             "use place_beam_at with the stage position in metres; the beam did not move")
+        left, top, width, height = frame["region"]
+        self._place_beam([left + width * x, top + height * y])  # the image covers this part of the field
 
     @command(risk="low", role="beam.blank", stop=True)
     @hardware_call(serialized=False)  # never waits for a running command because blanking is the safe state
@@ -617,17 +675,18 @@ class ScanningBeamInstrument(Instrument):
         return fraction
 
     def _place_in_frame(self, what: str, fraction: list[float]) -> None:
-        """Park the beam at ``fraction`` of the field. Refuse a point outside the part of the field that the last image
-        covered (its scan_region): that point is not in the image the caller looked at. With no image yet, the whole field."""
-        key, region = getattr(self, "_image_frame", None) or (None, [0.0, 0.0, 1.0, 1.0])
-        left, top, width, height = (float(v) for v in region)
+        """Park the beam at ``fraction`` of the whole field. When an image was taken with the field where it is now, refuse a
+        point outside the part of the field the latest such image covers (its scan_region): the point is not in the image
+        the caller looked at. With no such image (a move, then a measurement), the whole field is allowed."""
+        frame, _changed = self._frame_here()
         x, y = (float(v) for v in list(fraction)[:2])
-        eps = 1e-9  # float noise of fractions that come through Tango
-        if not (left - eps <= x <= left + width + eps and top - eps <= y <= top + height + eps):
-            raise ValueError(f"{what}: [{x:.4g}, {y:.4g}] (fractions of the whole field) is outside the region of the last image "
-                             f"{key}: x must be {left:.4g} to {left + width:.4g} and y {top:.4g} to {top + height:.4g}. Pixel (c, r) "
-                             f"of that W x H image is [{left:.4g} + {width:.4g} * c / W, {top:.4g} + {height:.4g} * r / H]. Pick a point "
-                             "in that image, or take an image of the region that holds the point first; the beam did not move")
+        if frame is not None:
+            left, top, width, height = frame["region"]
+            eps = 1e-9  # float noise of fractions that come through Tango
+            if not (left - eps <= x <= left + width + eps and top - eps <= y <= top + height + eps):
+                raise ValueError(f"{what}: the point is at [{x:.4g}, {y:.4g}] of the whole field, outside the image {frame['key']}, "
+                                 f"which covers x {left:.4g} to {left + width:.4g} and y {top:.4g} to {top + height:.4g} of the field. "
+                                 "Pick a point in that image, or take an image that holds the point first; the beam did not move")
         self._place_beam([x, y])
 
     @command(dtype_out=DevString, risk="low", role="setting.read")

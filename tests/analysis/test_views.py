@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import json
-import math
 import re
 
 import numpy as np
@@ -165,20 +164,20 @@ def test_the_detector_windows_continuum_rise_is_not_read_as_oxygen_but_real_line
     rows = eds.line_peaks(energies, counts, axis)
     named = set().union(*(eds.note_elements(row[4]) for row in rows))
     assert "C" in named and not named & {"O", "F"}
-    assert any(eds.candidates_of(row[4]) == eds.WINDOW_RISE_NOTE for row in rows)
+    assert any(row[4] == eds.WINDOW_RISE_NOTE for row in rows)
 
     # A spectrum whose only peak is the rise says no element was found.
     attrs = {"energy_offset_ev": float(energies[0]), "energy_dispersion_ev": float(energies[1] - energies[0]), "detector": "eds"}
     rise_only = counts.copy()
     rise_only[energies < 400.0] = np.random.default_rng(2).poisson(2.0, int((energies < 400.0).sum()))
-    assert [eds.candidates_of(row[4]) for row in eds.line_peaks(energies, rise_only, axis)] == [eds.WINDOW_RISE_NOTE]
+    assert [row[4] for row in eds.line_peaks(energies, rise_only, axis)] == [eds.WINDOW_RISE_NOTE]
     text = views.view(Recorded(counts.shape, attrs, values=rise_only), "rise.h5", "text")[0]["text"]
     assert "no X-ray line of any element detected" in text and "consistent with these peaks" not in text
 
     oxygen = counts + np.random.default_rng(1).poisson(900.0 * np.exp(-0.5 * ((energies - 525.0) / (eds.eds_fwhm_ev(525.0) / 2.355)) ** 2) / 5.0)
     rows = eds.line_peaks(energies, oxygen, axis)
     assert "O" in set().union(*(eds.note_elements(row[4]) for row in rows))
-    assert not any(eds.candidates_of(row[4]) == eds.WINDOW_RISE_NOTE for row in rows)
+    assert not any(row[4] == eds.WINDOW_RISE_NOTE for row in rows)
 
 
 def test_spectrum_csv_is_binned_by_summing_and_capped():
@@ -469,18 +468,39 @@ def test_likely_elements_rank_the_elements_that_explain_the_most_peak_signal():
     assert "elements most consistent with these peaks" in summary["text"]
 
 
-def test_a_weak_xray_peak_is_named_as_tentative_by_currie_s_determination_limit():
-    # Currie (1968), paired blank, 10 % relative standard deviation: L_Q = 50 (1 + sqrt(1 + B / 12.5)).
-    for background in (0.0, 10.0, 1e4):
-        assert views.currie_limit_q(2 * background) == pytest.approx(50 * (1 + math.sqrt(1 + background / 12.5)))
-    energies = np.arange(0.0, 10000.0, 10.0)
-    axis = Axis(0.0, 10.0, "Energy", "eV")
-    line = lambda centre, area: area * 10.0 * np.exp(-0.5 * ((energies - centre) / 64.0) ** 2) / (64.0 * math.sqrt(2 * math.pi))
-    expected = 50.0 + line(6404.0, 6000.0) + line(8048.0, 330.0)  # a strong Fe K line and a weak Cu K line
-    rows = eds.line_peaks(energies, np.random.default_rng(3).poisson(expected).astype(float), axis)
-    strong = next(r for r in rows if abs(r[0] - 6404.0) < 60)
-    weak = next(r for r in rows if abs(r[0] - 8048.0) < 60)
-    assert "Fe" in eds.note_elements(strong[4]) and not views.is_tentative(strong[4])
-    assert "Cu" in eds.note_elements(weak[4]) and views.is_tentative(weak[4]) and "Currie" in weak[4]
-    reading = " ".join(eds._reading(rows, 1.0))
-    assert "tentative" in reading and "Cu" in reading.split("tentative", 1)[1]
+def _k_lines(element: str, area: float, energies: np.ndarray) -> np.ndarray:
+    """Counts per 10 eV channel of an element's K lines, each at its relative intensity and the detector's width."""
+    from asyncroscopy.data.reference import lines_by_element
+
+    out = np.zeros_like(energies)
+    for e, line, weight in lines_by_element()[element]:
+        if line.startswith("K"):
+            s = float(eds.eds_fwhm_ev(e)) / 2.355
+            out += area * weight * 10.0 * np.exp(-0.5 * ((energies - e) / s) ** 2) / (s * np.sqrt(2 * np.pi))
+    return out
+
+
+def test_an_element_is_tentative_until_another_line_of_its_family_confirms_it():
+    energies, axis = np.arange(0.0, 10000.0, 10.0), Axis(0.0, 10.0, "Energy", "eV")
+    strong = eds.line_peaks(energies, np.random.default_rng(3).poisson(50.0 + _k_lines("Cu", 8000.0, energies)).astype(float), axis)
+    alpha = next(r for r in strong if abs(r[0] - 8040) < 60)
+    assert "Cu" in eds.note_elements(alpha[4]) and not eds.tentative_elements(alpha[4])  # its K-M3 peak confirms it
+    beta = next(r for r in strong if abs(r[0] - 8905) < 60)  # an Os L3-M5 line is near, but Cu K-M3 is on the centroid
+    assert "Os" in eds.tentative_elements(beta[4]) and "Cu" not in eds.tentative_elements(beta[4])
+    assert "tentative" not in " ".join(eds._reading(strong, 1.0))  # Os is not among the ranked elements
+
+    weak = eds.line_peaks(energies, np.random.default_rng(3).poisson(20.0 + _k_lines("Cu", 120.0, energies)).astype(float), axis)
+    assert [eds.candidates_of(r[4]).split(" ")[0] for r in weak] == ["Cu"]
+    assert eds.tentative_elements(weak[0][4]) == {"Cu"} and "below the decision level" in weak[0][4]
+    reading = eds._reading(weak, 1.0)
+    assert "tentative" in reading[-1] and "Cu" in reading[-1]
+
+    scaled = eds.line_peaks(energies, np.random.default_rng(3).poisson(50.0 + _k_lines("Cu", 8000.0, energies)) / 3.0, axis)
+    assert "was not applied: the data are not integer counts" in " ".join(eds._reading(scaled, 1.0))
+    assert all("tentative" not in r[4] for r in scaled)
+
+
+def test_without_a_domain_a_peak_gets_no_note():
+    energies, axis = np.arange(0.0, 10000.0, 10.0), Axis(0.0, 10.0, "Energy", "eV")
+    counts = np.random.default_rng(3).poisson(20.0 + _k_lines("Cu", 120.0, energies)).astype(float)
+    assert all(r[4] == "" for r in views.line_peaks(energies, counts, axis))

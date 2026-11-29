@@ -385,18 +385,64 @@ def test_a_stale_reading_says_how_old_it_is(autoscript):
 
 
 # A beam point must be in the region of the image it refers to
-def test_a_beam_point_outside_the_region_of_the_last_image_is_refused(autoscript):
+def last_beam_position(client) -> list[float]:
+    return [float(v) for v in client.writes("optics.paused_scan_beam_position")[-1]["value"]]
+
+
+def test_place_beam_takes_fractions_of_the_last_image_even_of_part_of_the_field(autoscript):
     device, client = autoscript
     device._detector_proxies["scan"].imsize = 4
     EM.place_beam(device, [0.9, 0.9])  # no image yet: the whole field
+    assert last_beam_position(client) == pytest.approx([0.9, 0.9])
+    device._detector_proxies["scan"].scan_region = [0.5, 0.5, 0.5, 0.5]
+    EM.acquire_scanned_image(device, ["haadf"])
+    EM.place_beam(device, [384 / 512, 384 / 512])  # pixel (384, 384) of a 512 x 512 image of that region
+    assert last_beam_position(client) == pytest.approx([0.875, 0.875])
+
+
+def test_place_beam_at_outside_the_last_image_is_refused_while_the_field_is_unchanged(autoscript):
+    device, client = autoscript
+    device._detector_proxies["scan"].imsize = 4
     device._detector_proxies["scan"].scan_region = [0.25, 0.25, 0.5, 0.5]
     EM.acquire_scanned_image(device, ["haadf"])
     placed = len(client.writes("optics.paused_scan_beam_position"))
-    with pytest.raises(ValueError, match=r"outside the region of the last image .*x must be 0.25 to 0.75 and y 0.25 to 0.75"):
-        EM.place_beam(device, [0.9, 0.5])
     stage = [float(v) for v in EM.get_stage(device)]
-    with pytest.raises(ValueError, match="outside the region of the last image"):
+    with pytest.raises(ValueError, match=r"outside the image .*covers x 0.25 to 0.75 and y 0.25 to 0.75"):
         EM.place_beam_at(device, [stage[0] - 8e-8, stage[1]])  # in the 200 nm field, outside the region scanned
     assert len(client.writes("optics.paused_scan_beam_position")) == placed  # the beam did not move
-    EM.place_beam(device, [0.6, 0.4])
+    EM.move_stage(device, [stage[0] + 1e-7, *stage[1:]])  # after a move the old image says nothing: the whole field
+    EM.place_beam_at(device, [stage[0] + 1e-7 - 8e-8, stage[1]])
     assert len(client.writes("optics.paused_scan_beam_position")) == placed + 1
+
+
+def test_place_beam_after_the_field_moved_asks_for_a_new_image(autoscript):
+    device, client = autoscript
+    device._detector_proxies["scan"].imsize = 4
+    EM.acquire_scanned_image(device, ["haadf"])
+    EM.set_fov(device, 4e-7)
+    with pytest.raises(ValueError, match="the field of view changed since it.*Take a new image"):
+        EM.place_beam(device, [0.2, 0.3])
+    EM.place_beam(device, [0.5, 0.5])  # the field's centre is always known
+    stage = [float(v) for v in EM.get_stage(device)]
+    EM.move_stage(device, [stage[0] + 5e-8, *stage[1:]])
+    with pytest.raises(ValueError, match="the field of view, the stage changed"):
+        EM.place_beam(device, [0.2, 0.3])
+    EM.acquire_scanned_image(device, ["haadf"])
+    EM.place_beam(device, [0.2, 0.3])
+    assert last_beam_position(client) == pytest.approx([0.2, 0.3])
+    ScanningBeamInstrument._init_device_attributes(device)  # Init forgets the images
+    assert device._image_frames == []
+
+
+def test_place_beam_uses_the_image_taken_where_the_field_is_now(autoscript):
+    device, client = autoscript
+    scan = device._detector_proxies["scan"]
+    scan.imsize, scan.scan_region = 4, [0.0, 0.0, 0.5, 0.5]
+    stage = [float(v) for v in EM.get_stage(device)]
+    EM.acquire_scanned_image(device, ["haadf"])  # a first tile, of the top left quarter
+    scan.scan_region = [0.0, 0.0, 1.0, 1.0]
+    EM.move_stage(device, [stage[0] + 1e-7, *stage[1:]])
+    EM.acquire_scanned_image(device, ["haadf"])  # a second tile, of the whole field
+    EM.move_stage(device, stage)  # back to the first tile, as a survey measures it
+    EM.place_beam(device, [0.5, 0.5])
+    assert last_beam_position(client) == pytest.approx([0.25, 0.25])  # the centre of the first tile's image

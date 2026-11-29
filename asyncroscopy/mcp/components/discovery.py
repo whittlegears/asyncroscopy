@@ -15,6 +15,8 @@ from fastmcp.tools import ToolResult, tool
 if TYPE_CHECKING:
     from asyncroscopy.mcp.mcp_server import MCPServer, ServerConfig
 
+KEEP_SHARE = 0.5  # find_tools keeps a match only when it scores at least this share of the best match
+
 
 class Discovery:
     def __init__(self, server: MCPServer, cfg: ServerConfig) -> None:
@@ -110,32 +112,42 @@ class Discovery:
     @tool()
     def find_tools(self, query: str = "", limit: int = 10) -> dict[str, Any]:
         """Every tool this instrument offers, including ones not in your tool list. query: words to look for in a
-        tool's name or description (empty lists them all); the best matches come first, and a tool needs only one
-        of the words. Each match has its description and its arguments. Run one with call_tool."""
+        tool's name or description; the best matches come first, and a tool needs only one of the words. An empty
+        query lists the tools by name, up to limit. Each match has its description and its arguments. Run one with call_tool."""
         server = self.server
-        words = {w for w in re.split(r"[\W_]+", query.lower()) if w}
+        query = query.strip().lower()
+        words = {w for w in re.split(r"[\W_]+", query) if w}
         tools = []
         for name in self.call_tool_reaches():
             registered = server.registered[name]
             description = (registered.description or "").strip()
-            tools.append((name, registered, description, f"{name.lower()} {description.lower()}"))
-        # Each found word counts log((N + 1) / number of tools that have it), the inverse document frequency of text
-        # search: a rare word counts much, and a word that almost every tool has ("the", "set") counts almost nothing.
-        # So the score is the number of words found, each weighed by how much it tells.
-        weight = {w: math.log((len(tools) + 1) / max(1, sum(w in t[3] for t in tools))) for w in words}
+            # The exact name, or the bare command without its device prefix: the descriptor's, else a name ending in "_<query>"
+            command = (getattr(server.descriptors.get(name), "command", None) or "").lower()
+            exact = bool(query) and (query in (name.lower(), command) or ("_" in query and name.lower().endswith("_" + query)))
+            tokens = set(re.split(r"[\W_]+", f"{name} {description}".lower()))
+            tools.append((name, registered, description, tokens, set(re.split(r"[\W_]+", name.lower())), exact))
+        has = lambda word, tokens: any(t.startswith(word) for t in tokens)  # whole words or word prefixes ("valve" finds "valves")
+        df = {w: sum(has(w, t[3]) for t in tools) for w in words}
+        # A word that more than half of the tools have tells nothing about which one is meant ("the", "set" on most
+        # instruments), so it is left out, unless every word is such a word. The others count log((N + 1) / df), the
+        # inverse document frequency of text search: a rare word counts much more than a common one.
+        telling = {w for w in words if df[w] <= len(tools) / 2} or words
+        weight = {w: math.log((len(tools) + 1) / max(1, df[w])) for w in telling}
         ranked = []
-        for name, registered, description, text in tools:
-            found = [w for w in words if w in text]
-            if words and not found:
+        for name, registered, description, tokens, name_tokens, exact in tools:
+            found = [w for w in telling if has(w, tokens)]
+            if words and not found and not exact:
                 continue
-            exact = query.strip().lower() == name.lower()
-            ranked.append(((exact, sum(weight[w] for w in found), len(found), sum(w in name.lower() for w in found)), name, registered, description))
+            ranked.append(((exact, sum(weight[w] for w in found), len(found), sum(has(w, name_tokens) for w in found)), name, registered, description))
         ranked.sort(key=lambda r: r[0], reverse=True)  # the exact name first, then the score, then more words, then words in the name
+        best = max((r[0][1] for r in ranked), default=0.0)
+        ranked = [r for r in ranked if r[0][0] or r[0][1] >= KEEP_SHARE * best]
         matches = [{"name": name, "description": description.splitlines()[0][:300] if description else "",
                     "arguments": sorted((registered.parameters or {}).get("properties", {}))}
                    for _, name, registered, description in ranked]
-        return {"count": len(matches), "tools": matches[:max(1, int(limit))],
-                **({"note": f"{len(matches) - int(limit)} more: narrow the query"} if len(matches) > int(limit) else {})}
+        shown = max(1, int(limit))
+        return {"count": len(matches), "tools": matches[:shown],
+                **({"note": f"{len(matches) - shown} more: narrow the query"} if len(matches) > shown else {})}
 
     @tool()
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> ToolResult:

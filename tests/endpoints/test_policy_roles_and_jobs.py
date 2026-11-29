@@ -196,13 +196,17 @@ class TestToolCalls:
         for command, doc in docs.items():
             wrapper = server._create_wrapper(lambda arg: "ok", cmd_info(), command, "Widget7")
             server.registered[f"Widget7_{command}"] = Tool.from_function(wrapper, description=doc)
-        found = [t["name"] for t in server.discovery.find_tools("how do I set the dose for this sample", limit=500)["tools"]]
+        find = lambda query, **kw: [t["name"] for t in server.discovery.find_tools(query, **kw)["tools"]]
+        found = find("how do I set the dose for this sample", limit=500)
         assert found[0] == "Widget7_set_dose_limit"  # not every word is in it, and it still comes first
-        assert "Widget7_read_vacuum" in found  # a tool with only a common word ("the") is still listed, last
-        assert found.index("Widget7_read_vacuum") > found.index("Widget7_set_gain")
-        assert server.discovery.find_tools("widget7_get_gain")["tools"][0]["name"] == "Widget7_get_gain"  # the exact name first
-        assert server.discovery.find_tools("gain", limit=1)["note"] == "1 more: narrow the query"
-        assert server.discovery.find_tools("xyzzy")["tools"] == []
+        assert "Widget7_read_vacuum" not in found  # "the" is in most tools, so it finds nothing by itself
+        assert find("pressure")[0] == "Widget7_read_vacuum" and find("pressures") == []  # whole words or prefixes, not substrings
+        assert find("vac")[0] == "Widget7_read_vacuum"
+        assert find("widget7_get_gain")[0] == "Widget7_get_gain"  # the exact name first
+        assert find("get_gain")[0] == "Widget7_get_gain"  # and the bare command
+        assert server.discovery.find_tools("gain", limit=0)["note"] == "1 more: narrow the query"
+        assert find("xyzzy") == [] and find("the teleporter") == []  # something absent finds nothing
+        assert len(find("", limit=500)) == len(server.discovery.call_tool_reaches())  # an empty query lists every tool
 
     def test_only_a_person_continues_a_paused_job(self, server_factory):
         server = server_factory()

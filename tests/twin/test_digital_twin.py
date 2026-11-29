@@ -110,6 +110,7 @@ class TestDigitalTwin:
     ):
         eds_proxy.exposure_time = 0.05
         twin_proxy.move_stage([0.0, 0.0, 0.0, 0.0, 0.0])
+        twin_proxy.acquire_scanned_image([])  # place_beam takes fractions of an image of this field
         twin_proxy.place_beam([0.45, 0.55])
 
         with h5py.File(twin_proxy.acquire_spectrum("eds"), "r") as h5:

@@ -68,6 +68,7 @@ def test_particle_twin_keeps_its_truth_for_the_operator_and_its_beam_position_re
     assert declared_hints(DigitalTwinParticles)["export_ground_truth"]["operator_only"] is True
     with pytest.raises(tango.DevFailed):
         particles_twin_proxy.beam_pos = [0.2, 0.3]  # only place_beam moves the beam, with its checks
+    particles_twin_proxy.acquire_scanned_image([])  # place_beam takes fractions of an image of this field
     particles_twin_proxy.place_beam([0.25, 0.75])
     assert list(particles_twin_proxy.beam_pos) == pytest.approx([0.25, 0.75])
 
