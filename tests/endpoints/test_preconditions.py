@@ -143,11 +143,12 @@ def test_a_wrong_valve_word_is_refused_before_an_old_server_can_print_invalid_an
     assert schema["properties"]["arg"]["enum"] == ["open", "close"]  # the model sees the words before it calls
 
 
-def test_without_the_hints_the_old_failure_comes_back(monkeypatch, tmp_path):
+def test_without_the_hints_the_device_sees_the_bad_word_and_the_read_back_catches_it(monkeypatch, tmp_path):
     scope = OldScope()
     server = serve(monkeypatch, tmp_path, {"lab/scope/1": Proxy("OldScope", scope, OLD_COMMANDS)})
-    server.tools["OldScope"]["set_column_valves"]("Open")
-    assert scope.printed and scope.valves == "Closed"  # what happened on 2026-11-28: printed, "success", still closed
+    with pytest.raises((ToolError, RuntimeError), match=r"setting_not_applied.*still reads 'Closed'"):
+        server.tools["OldScope"]["set_column_valves"]("Open")
+    assert scope.printed and scope.valves == "Closed"  # 2026-11-28: printed, "success", still closed; now not hidden
 
 
 @pytest.mark.parametrize("role", ["agent", "operator"])
