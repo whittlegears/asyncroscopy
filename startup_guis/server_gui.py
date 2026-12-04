@@ -1,9 +1,10 @@
 #!/usr/bin/env python 
 from __future__ import annotations 
 
-import ast 
 import sys 
 from pathlib import Path 
+
+import yaml
 
 PROJECT_DIR = Path(__file__).resolve().parents[1] 
 if str(PROJECT_DIR) not in sys.path: 
@@ -32,91 +33,11 @@ from startup_guis.qt_compat import (  # noqa: E402
     app_exec,
 )
 from startup_guis.shared import BODY_FONT, CONFIG_DIR, GENERATED_CONFIG_DIR, TITLE_FONT, CheckBox, CollapsibleSection, ManagedCommand, action_button, append_terminal_text, apply_theme, configure_splitter, configure_terminal, load_yaml, scrollable, section_label, write_yaml  # noqa: E402
+from startup_scripts.run_servers import project_path_text, server_config_from_values, server_config_paths, server_config_problem  # noqa: E402
 
 
 DEFAULT_CONFIG_PATH = CONFIG_DIR / 'DigitalTwin.yaml'
 GENERATED_CONFIG_PATH = GENERATED_CONFIG_DIR / 'server_gui.yaml' 
-DEVICE_MODULES = { 
-    'aperture': 'asyncroscopy.instruments.electron_microscope.hardware.aperture_autoscript',
-    'camera': 'asyncroscopy.instruments.electron_microscope.detectors.camera', 
-    'corrector': 'asyncroscopy.instruments.electron_microscope.hardware.corrector', 
-    'data': 'asyncroscopy.data.data', 
-    'eds': 'asyncroscopy.instruments.electron_microscope.detectors.eds', 
-    'scan': 'asyncroscopy.instruments.electron_microscope.hardware.scan', 
-    'stage': 'asyncroscopy.instruments.electron_microscope.hardware.stage', 
-} 
-INSTRUMENT_FILES = [ 
-    'asyncroscopy/instruments/electron_microscope/auto_script.py', 
-    'asyncroscopy/instruments/electron_microscope/jeol.py', 
-    'asyncroscopy/instruments/electron_microscope/digital_twin.py', 
-    'asyncroscopy/instruments/scanning_probe_microscope/jupyter_api.py', 
-] 
-
-
-def project_path_text(path: Path | str) -> str: 
-    path = Path(path) 
-    if path.is_absolute(): 
-        try: 
-            return path.relative_to(PROJECT_DIR).as_posix() 
-        except ValueError: 
-            return path.as_posix() 
-    return path.as_posix() 
-
-
-def class_name_from_file(path_text: str, fallback: str = 'Instrument') -> str: 
-    path = Path(path_text).expanduser() 
-    if not path.is_absolute(): 
-        path = PROJECT_DIR / path 
-    try: 
-        tree = ast.parse(path.read_text(encoding='utf-8')) 
-    except OSError: 
-        return fallback 
-    for node in tree.body: 
-        if isinstance(node, ast.ClassDef): 
-            return node.name 
-    return fallback 
-
-
-def uses_hardware_connection(path_text: str) -> bool: 
-    return 'digital_twin' not in Path(path_text).stem 
-
-
-def server_config_from_values(values: dict) -> dict: 
-    devices = {key: spec for key, spec in values['devices'].items() if values['enabled_devices'][key]} 
-    instrument = dict(values['instrument']) 
-    selected_file = project_path_text(values['instrument_file']) 
-    previous_file = project_path_text(instrument.get('file', selected_file)) 
-    instrument['file'] = selected_file 
-    if selected_file != previous_file or not instrument.get('class_name'): 
-        instrument['class_name'] = class_name_from_file(selected_file) 
-    instrument.pop('hardware_host', None) 
-    instrument.pop('hardware_port', None) 
-    uses_hardware = uses_hardware_connection(selected_file) 
-    if uses_hardware and values['hardware_host']: 
-        instrument['hardware_host'] = values['hardware_host'] 
-    if uses_hardware and values['hardware_port']: 
-        instrument['hardware_port'] = int(values['hardware_port']) 
-    if values['hardware_timeout_seconds']: 
-        instrument['timeout_seconds'] = int(values['hardware_timeout_seconds']) 
-    return { 
-        'instrument': instrument, 
-        'devices': devices, 
-        'tango': { 
-            'host': values['tango_host'], 
-            'port': int(values['tango_port']), 
-            'reset_database_file': values['reset_database_file'], 
-        }, 
-        'tiled': { 
-            'host': values['tiled_host'], 
-            'port': int(values['tiled_port']), 
-            'acquisition_dir': values['acquisition_dir'], 
-            'autostart': values['tiled_autostart'], 
-            'register_on_startup': values['tiled_register_on_startup'], 
-        }, 
-        'device_timeout_seconds': int(values['device_timeout_seconds']), 
-    } 
-
-
 class ServerGui(QMainWindow): 
     def __init__(self): 
         super().__init__() 
@@ -125,7 +46,7 @@ class ServerGui(QMainWindow):
         self.setMinimumSize(720, 560)
         self.command = ManagedCommand(self.enqueue_output, self.process_done) 
         self.default_config = load_yaml(DEFAULT_CONFIG_PATH) 
-        self.device_config = self.default_config.get('devices', {}) 
+        self.device_config = self.default_config.get('devices') or {}
         self.inputs: dict[str, QLineEdit | QComboBox | QCheckBox] = {} 
         self.device_checks: dict[str, QCheckBox] = {} 
         self.build() 
@@ -198,14 +119,9 @@ class ServerGui(QMainWindow):
         data_server.form.addRow('', register_on_startup)
         layout.addWidget(data_server)
 
-        devices = self.section('Devices', layout_cls=QGridLayout, expanded=False)
-        for index, key in enumerate(DEVICE_MODULES):
-            checkbox = CheckBox(key)
-            checkbox.setChecked(key in self.device_config)
-            checkbox.stateChanged.connect(self.refresh_yaml)
-            self.device_checks[key] = checkbox
-            devices.form.addWidget(checkbox, index // 3, index % 3)
-        layout.addWidget(devices)
+        self.devices_section = self.section('Devices', layout_cls=QGridLayout, expanded=False)
+        self.rebuild_device_checks()
+        layout.addWidget(self.devices_section)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -224,10 +140,11 @@ class ServerGui(QMainWindow):
         layout.addLayout(actions)
         layout.addStretch()
 
-        config_files = sorted([p.name for p in CONFIG_DIR.glob('*.yaml')] + [p.name for p in CONFIG_DIR.glob('*.yml')])
+        config_files = [p.name for p in server_config_paths(CONFIG_DIR)]
         self.config_combo.addItems(config_files)
         self.config_combo.setCurrentText(DEFAULT_CONFIG_PATH.name)
-        self.config_combo.currentTextChanged.connect(self.config_changed)
+        # textActivated fires on every pick, so choosing the shown name again reloads it.
+        self.config_combo.textActivated.connect(self.config_changed)
 
     def build_terminal(self, parent: QWidget) -> None:
         layout = QVBoxLayout(parent)
@@ -237,6 +154,24 @@ class ServerGui(QMainWindow):
         self.output = QTextEdit()
         configure_terminal(self.output)
         layout.addWidget(self.output)
+
+    def rebuild_device_checks(self) -> None:
+        """One ticked checkbox per device the loaded config defines; untick one to leave it out."""
+        for checkbox in self.device_checks.values():
+            self.devices_section.form.removeWidget(checkbox)
+            checkbox.setParent(None)
+            checkbox.deleteLater()
+        self.device_checks = {}
+        for key in self.device_config:
+            self.add_device_check(key)
+
+    def add_device_check(self, key: str) -> None:
+        index = len(self.device_checks)
+        checkbox = CheckBox(key)
+        checkbox.setChecked(key in self.device_config)
+        checkbox.stateChanged.connect(self.refresh_yaml)
+        self.device_checks[key] = checkbox
+        self.devices_section.form.addWidget(checkbox, index // 3, index % 3)
 
     def section(self, title: str, layout_cls=QFormLayout, expanded: bool = True) -> CollapsibleSection:
         return CollapsibleSection(title, layout_cls=layout_cls, expanded=expanded)
@@ -299,7 +234,7 @@ class ServerGui(QMainWindow):
 
     def current_config(self) -> dict:
         values = {
-            'instrument_file': project_path_text(self.default_config['instrument'].get('file', INSTRUMENT_FILES[0])),
+            'instrument_file': (self.default_config.get('instrument') or {}).get('file', ''),
             'hardware_host': self.input_text('hardware_host'),
             'hardware_port': self.input_text('hardware_port'), 
             'hardware_timeout_seconds': self.input_text('hardware_timeout_seconds'), 
@@ -313,8 +248,8 @@ class ServerGui(QMainWindow):
             'tiled_register_on_startup': self.inputs['tiled_register_on_startup'].isChecked(), 
             'device_timeout_seconds': self.input_text('device_timeout_seconds'), 
             'enabled_devices': {key: checkbox.isChecked() for key, checkbox in self.device_checks.items()}, 
-            'devices': {key: self.device_config.get(key, {'module_name': DEVICE_MODULES[key]}) for key in DEVICE_MODULES}, 
-            'instrument': self.default_config['instrument'], 
+            'devices': self.device_config, 
+            'instrument': self.default_config.get('instrument') or {}, 
         } 
         return server_config_from_values(values) 
 
@@ -332,9 +267,18 @@ class ServerGui(QMainWindow):
             self.load_config_from_path(CONFIG_DIR / filename) 
 
     def load_config_from_path(self, path: Path | str) -> None: 
-        config = load_yaml(Path(path)) 
+        """Load a server config, or leave everything as it was and say why it was not loaded."""
+        path = Path(path)
+        try:
+            config = load_yaml(path)
+            problem = server_config_problem(config)
+        except (OSError, yaml.YAMLError) as error:
+            problem = str(error)
+        if problem:
+            self.enqueue_output(f'Not loaded {path}: {problem}\n')
+            return
         self.default_config = config 
-        self.device_config = config.get('devices', {}) 
+        self.device_config = config.get('devices') or {}
         instrument = config.get('instrument', {})
         tango = config.get('tango', {})
         tiled = config.get('tiled', {})
@@ -350,15 +294,17 @@ class ServerGui(QMainWindow):
         self.inputs['tiled_autostart'].setChecked(bool(tiled.get('autostart', True))) 
         self.inputs['tiled_register_on_startup'].setChecked(bool(tiled.get('register_on_startup', False))) 
         self.set_input_text('device_timeout_seconds', config.get('device_timeout_seconds', 120)) 
-        for key, checkbox in self.device_checks.items(): 
-            checkbox.setChecked(key in self.device_config) 
+        self.rebuild_device_checks()
         self.refresh_yaml() 
         self.enqueue_output(f'Loaded {path}\n') 
-        filename = Path(path).name 
-        if self.config_combo.findText(filename) != -1: 
-            self.config_combo.blockSignals(True) 
-            self.config_combo.setCurrentText(filename) 
-            self.config_combo.blockSignals(False) 
+        # The dropdown names a config only when that file is the one loaded; otherwise it is blank.
+        in_configs = (CONFIG_DIR / path.name).resolve() == path.resolve()
+        self.config_combo.blockSignals(True)
+        if in_configs and self.config_combo.findText(path.name) != -1:
+            self.config_combo.setCurrentText(path.name)
+        else:
+            self.config_combo.setCurrentIndex(-1)
+        self.config_combo.blockSignals(False)
 
     def read_config(self) -> None: 
         path, _ = QFileDialog.getOpenFileName(self, 'Load config', str(CONFIG_DIR), 'YAML (*.yaml *.yml);;All files (*)') 

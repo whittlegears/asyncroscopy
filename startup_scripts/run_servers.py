@@ -132,11 +132,109 @@ def _instrument_file(raw_path: str) -> Path:
 
 
 def _class_name_from_file(path: Path) -> str:
+    """The instrument class in *path*: the first class with a base class, else the first class.
+
+    Helper classes such as dataclasses can come before the instrument, which always
+    subclasses an instrument base.
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef):
-            return node.name
-    raise ValueError(f"Instrument file {path} does not define a class")
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    if not classes:
+        raise ValueError(f"Instrument file {path} does not define a class")
+    return next((node for node in classes if node.bases), classes[0]).name
+
+
+def project_path_text(path: Path | str) -> str:
+    """A path as the configs write it: relative to the project when it is inside it."""
+    path = Path(path)
+    if path.is_absolute():
+        try:
+            return path.relative_to(PROJECT_DIR).as_posix()
+        except ValueError:
+            return path.as_posix()
+    return path.as_posix()
+
+
+def class_name_from_file(path_text: str, fallback: str = "Instrument") -> str:
+    """The first class defined in an instrument file, or *fallback* when it cannot be read."""
+    try:
+        return _class_name_from_file(_instrument_file(path_text))
+    except (OSError, ValueError):
+        return fallback
+
+
+def uses_hardware_connection(path_text: str) -> bool:
+    """Whether an instrument file drives real hardware (needs a host and port) rather than a twin."""
+    return "digital_twin" not in Path(path_text).stem
+
+
+def server_config_problem(raw) -> str | None:
+    """Why run_servers would refuse a loaded YAML as a server config, or None when it would not."""
+    if not isinstance(raw, dict):
+        return "not a YAML mapping"
+    instrument = raw.get("instrument")
+    if not isinstance(instrument, dict):
+        return "no instrument: section"
+    file = instrument.get("file")
+    if not isinstance(file, str) or not file.strip():
+        return "instrument: has no file"
+    devices = raw.get("devices")
+    if devices is not None and not isinstance(devices, dict):
+        return "devices: must be a mapping"
+    if any(not isinstance(key, str) for key in devices or {}):
+        return "device names must be text"
+    return None
+
+
+def server_config_paths(config_dir: Path) -> list[Path]:
+    """The server configs in *config_dir*, by name: YAML files run_servers would accept."""
+    paths = sorted([*config_dir.glob("*.yaml"), *config_dir.glob("*.yml")], key=lambda p: p.name)
+    found = []
+    for path in paths:
+        try:
+            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            continue
+        if server_config_problem(raw) is None:
+            found.append(path)
+    return found
+
+
+def server_config_from_values(values: dict) -> dict:
+    """Build a run_servers YAML config from the server GUI's form values."""
+    devices = {key: spec for key, spec in values["devices"].items() if values["enabled_devices"].get(key)}
+    instrument = dict(values["instrument"])
+    selected_file = project_path_text(values["instrument_file"])
+    previous_file = project_path_text(instrument.get("file", selected_file))
+    instrument["file"] = selected_file
+    if selected_file != previous_file or not instrument.get("class_name"):
+        instrument["class_name"] = class_name_from_file(selected_file)
+    instrument.pop("hardware_host", None)
+    instrument.pop("hardware_port", None)
+    uses_hardware = uses_hardware_connection(selected_file)
+    if uses_hardware and values["hardware_host"]:
+        instrument["hardware_host"] = values["hardware_host"]
+    if uses_hardware and values["hardware_port"]:
+        instrument["hardware_port"] = int(values["hardware_port"])
+    if values["hardware_timeout_seconds"]:
+        instrument["timeout_seconds"] = int(values["hardware_timeout_seconds"])
+    return {
+        "instrument": instrument,
+        "devices": devices,
+        "tango": {
+            "host": values["tango_host"],
+            "port": int(values["tango_port"]),
+            "reset_database_file": values["reset_database_file"],
+        },
+        "tiled": {
+            "host": values["tiled_host"],
+            "port": int(values["tiled_port"]),
+            "acquisition_dir": values["acquisition_dir"],
+            "autostart": values["tiled_autostart"],
+            "register_on_startup": values["tiled_register_on_startup"],
+        },
+        "device_timeout_seconds": int(values["device_timeout_seconds"]),
+    }
 
 
 def _instrument_config(raw: dict) -> InstrumentConfig:

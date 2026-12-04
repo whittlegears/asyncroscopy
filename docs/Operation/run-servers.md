@@ -55,9 +55,26 @@ writes that YAML to `outputs/startup_configs/server_gui.yaml`, and runs:
 uv run python startup_scripts/run_servers.py --yaml outputs/startup_configs/server_gui.yaml
 ```
 
-The GUI includes:
+The GUI reads its choices from the YAML files in `configs/`:
 
-- YAML preview generated from the current selections.
+- The config list shows the server configs: the files with an `instrument:`
+  section that names a `file`. If you load another file with **Load config
+  file**, the list goes blank. Then it does not name a config that is not
+  loaded.
+- The GUI does not load a file that `run_servers.py` would refuse. Everything
+  stays as it was, and the terminal pane says why.
+- The instrument is the loaded config's `instrument:` section. To use another
+  instrument, load or write a config for it.
+- **Devices** lists the devices the loaded config defines, each ticked and
+  with that config's settings. Untick a device to leave it out. A device the
+  loaded config does not define is not offered; add it to the config's
+  `devices:` section.
+
+Adding a device to a config's `devices:` section makes the GUI offer it for that
+config. The GUI needs no change.
+
+The GUI also includes:
+
 - Terminal output from the running process.
 - **Start** and **Stop** controls.
 - **Save current config** to write a YAML file you can reuse later.
