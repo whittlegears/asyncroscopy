@@ -752,6 +752,7 @@ class DigitalTwinTilt(DigitalTwin):
                     "attrs": {"description": "Local ASE y tilt before stage tilt"},
                 },
             ],
+            file_attrs=self._acquisition_settings,
         )
         return data_server.register_path(str(path)) if data_server is not None else str(path)
 

@@ -30,6 +30,29 @@ What a command returns — and how you read it back — depends on the format:
 - **`.tiff`**: returns a shared *stem*. Rebuild one key per detector as
   `client[f"{stem}_{DET}.tiff"]`; `.read()` returns the array directly (no nesting).
 
+## Microscope settings in each `.h5` file
+
+The microscope device reads its settings just before each acquisition. It saves
+them as attributes on the root of the `.h5` file, so `client[key].metadata` shows
+them. Reading the settings never changes them.
+
+| Attribute | Saved for |
+|---|---|
+| `acquisition_started`, `simulated`, `settings_unavailable` | every acquisition |
+| `field_of_view_m`, `defocus_m`, `stage_position` | every acquisition |
+| `scan_size_px`, `dwell_time_s`, `scan_region` | scanned images and 4D data |
+| `pixel_size_m` | full-frame scanned images and 4D data |
+| `camera_size_px`, `exposure_time_s`, `readout_area`, `frame_combining` | camera images |
+| `exposure_time_s` | spectra |
+| `acceleration_voltage_v`, `optical_mode`, `illumination_mode`, `projector_mode`, `spot_size_index`, `camera_length_m` | AutoScript microscopes |
+
+`stage_position` is `[x, y, z, alpha, beta]`, with x/y/z in meters and tilts in
+degrees. Lists are saved as JSON text. If a setting cannot be read, the data is
+still saved and `settings_unavailable` lists the name of that setting.
+
+`.tiff` files and spectra from the separate Gatan EELS device do not get these
+attributes.
+
 ## Notebook setup
 
 Connect to the DATA Tango device once at the beginning of a workflow. The

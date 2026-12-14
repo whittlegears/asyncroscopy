@@ -12,6 +12,8 @@ implementation, typically a DATA/Tiled unique id.
 
 import json
 from abc import abstractmethod
+from contextlib import contextmanager
+from datetime import datetime
 from typing import Optional
 
 import tango
@@ -72,6 +74,9 @@ class ElectronMicroscope(Instrument):
         doc="True when the microscope is in STEM mode",
     )
 
+    _simulated = False
+    _acquisition_settings: Optional[dict] = None
+
     def _init_device_attributes(self) -> None:
         self._microscope: Optional[object] = None
         self._stem_mode: bool = False
@@ -131,7 +136,9 @@ class ElectronMicroscope(Instrument):
                 f"Configured detector devices: {sorted(self._detector_proxies.keys())}.",
                 'acquire_spectrum()',
             )
-        return self._acquire_spectrum(detector_name, proxy.exposure_time)
+        exposure_time = proxy.exposure_time
+        with self._settings_for_file(exposure_time_s=exposure_time):
+            return self._acquire_spectrum(detector_name, exposure_time)
 
     @command(
         dtype_in=DevVarStringArray,
@@ -151,26 +158,38 @@ class ElectronMicroscope(Instrument):
         if not detector_list:
             detector_list = ['haadf']
         scan = self._detector_proxies.get('scan')
-        return self._acquire_scanned_image(scan.imsize, scan.dwell_time, detector_list, list(scan.scan_region), scan.output_format)
+        imsize, dwell_time, scan_region = scan.imsize, scan.dwell_time, list(scan.scan_region)
+        output_format = scan.output_format
+        with self._settings_for_file(
+            output_format, scan_size_px=imsize, dwell_time_s=dwell_time, scan_region=scan_region
+        ):
+            return self._acquire_scanned_image(imsize, dwell_time, detector_list, scan_region, output_format)
 
     @command(dtype_out=str)
     def acquire_scanned_data_advanced(self) -> str:
         """Trigger an advanced 4D scanned data acquisition with the Ceta camera."""
         scan = self._detector_proxies.get('scan')
-        return self._acquire_scanned_data_advanced(scan.imsize, scan.dwell_time, 'BM-Ceta', list(scan.scan_region))
+        imsize, dwell_time, scan_region = scan.imsize, scan.dwell_time, list(scan.scan_region)
+        with self._settings_for_file(scan_size_px=imsize, dwell_time_s=dwell_time, scan_region=scan_region):
+            return self._acquire_scanned_data_advanced(imsize, dwell_time, 'BM-Ceta', scan_region)
 
     @command(dtype_out=str, doc_out=IMAGE_KEY)
     def acquire_camera_image(self) -> str:
         """Acquire a camera image using settings from the camera device."""
         camera = self._detector_proxies.get('camera')
-        return self._acquire_camera_image(
-            camera.imsize,
-            camera.exposure_time,
-            camera.camera_detector,
-            camera.readout_area,
-            camera.frame_combining,
-            camera.output_format,
-        )
+        imsize, exposure_time, detector = camera.imsize, camera.exposure_time, camera.camera_detector
+        readout_area, frame_combining = camera.readout_area, camera.frame_combining
+        output_format = camera.output_format
+        with self._settings_for_file(
+            output_format,
+            camera_size_px=imsize,
+            exposure_time_s=exposure_time,
+            readout_area=readout_area,
+            frame_combining=frame_combining,
+        ):
+            return self._acquire_camera_image(
+                imsize, exposure_time, detector, readout_area, frame_combining, output_format
+            )
 
     @command(dtype_in=int, dtype_out=DevEncoded)
     def get_image_data_cached(self, index: int) -> tuple[str, bytes]:
@@ -307,7 +326,50 @@ class ElectronMicroscope(Instrument):
         """Run the microscope's autofocus routine."""
         self._auto_focus()
 
-    
+    def _settings_readers(self) -> dict:
+        """Return the function that reads each microscope setting saved in .h5 files."""
+        return {
+            'field_of_view_m': self._get_fov,
+            'defocus_m': self._get_defocus,
+            'stage_position': lambda: [float(value) for value in self._get_stage()],
+        }
+
+    def _read_settings(self) -> dict:
+        """Read the microscope settings and list the ones that could not be read."""
+        settings = {}
+        unavailable = []
+        for name, read in self._settings_readers().items():
+            try:
+                value = read()
+                json.dumps(value)  # The file can only store values that JSON can store.
+            except Exception as exc:
+                # A setting that cannot be read must not stop the acquisition.
+                self.warn_stream(f'Could not read {name} for the acquisition file: {exc}')
+                unavailable.append(name)
+            else:
+                settings[name] = value
+        settings['settings_unavailable'] = unavailable
+        return settings
+
+    @contextmanager
+    def _settings_for_file(self, output_format: str = '.h5', **acquisition_settings):
+        """Read the settings now, so save_acquisition can write them to the .h5 file."""
+        if output_format == '.h5':
+            settings = {
+                'acquisition_started': datetime.now().astimezone().isoformat(),
+                'simulated': self._simulated,
+                **acquisition_settings,
+                **self._read_settings(),
+            }
+            # Part of a frame can have a different pixel size, so only a full frame gets one.
+            if settings.get('scan_region') == [0.0, 0.0, 1.0, 1.0] and 'field_of_view_m' in settings:
+                settings['pixel_size_m'] = settings['field_of_view_m'] / settings['scan_size_px']
+            self._acquisition_settings = settings
+        try:
+            yield
+        finally:
+            self._acquisition_settings = None
+
     @abstractmethod
     def _acquire_scanned_image(
         self,

@@ -27,6 +27,8 @@ class DigitalTwin(ElectronMicroscope):
     Persistent ASE-backed sample simulation with stage-coupled viewport rendering.
     """
 
+    _simulated = True
+
     # ------------------------------------------------------------------
     # Device properties — configure in Tango DB per deployment
     # ------------------------------------------------------------------
@@ -626,6 +628,10 @@ class DigitalTwin(ElectronMicroscope):
     def _set_fov(self, fov) -> None:
         """Set the field of view in meters."""
         self._fov = float(fov)
+
+    def _get_fov(self) -> float:
+        """Get the field of view in meters."""
+        return float(self._fov)
 
     def _set_defocus(self, defocus) -> None:
         """Set defocus in meters."""

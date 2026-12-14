@@ -68,6 +68,7 @@ def save_acquisition(
 
     ``.h5`` writes all detectors into one stacked file; ``.tiff`` writes one
     file per detector sharing a timestamp (TIFF cannot stack), registering each.
+    ``.h5`` files also get the microscope settings that the device read.
     """
     if output_format not in (".h5", ".tiff"):
         raise ValueError(f"Unsupported output_format {output_format!r}; expected '.h5' or '.tiff'")
@@ -107,7 +108,8 @@ def save_acquisition(
         attrs.update(attrs_list[index] or {})
         datasets.append({"name": name, "source": source, "attrs": attrs})
 
-    save_acquisition_hdf5(path, datasets, file_attrs=file_attrs)
+    settings = getattr(device, "_acquisition_settings", None)
+    save_acquisition_hdf5(path, datasets, file_attrs={**(settings or {}), **(file_attrs or {})})
     return data_server.register_path(str(path)) if data_server is not None else str(path)
 
 

@@ -554,6 +554,18 @@ class AutoScriptMicroscope(ElectronMicroscope):
 
         return json.dumps(status)
 
+    def _settings_readers(self) -> dict:
+        """Add the AutoScript optics settings to the settings saved in .h5 files."""
+        return {
+            **super()._settings_readers(),
+            "acceleration_voltage_v": lambda: float(self._microscope.optics.acceleration_voltage.value),
+            "optical_mode": lambda: self._microscope.optics.optical_mode,
+            "illumination_mode": lambda: self._microscope.optics.illumination_mode,
+            "projector_mode": lambda: self._microscope.optics.projector_mode,
+            "spot_size_index": lambda: self._microscope.optics.spot_size_index,
+            "camera_length_m": lambda: float(self._microscope.optics.camera_length.value.calibrated),
+        }
+
     def _get_stage(self):
         """Get the current stage position as [x, y, z, alpha, beta], with tilts in degrees."""
         # set proxy attributes with current stage position
