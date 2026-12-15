@@ -1,12 +1,13 @@
 """The intensity, magnification and diffraction commands, and the declared units of beam tilt."""
 import json
 import types
+from pathlib import Path
 
 import pytest
 import tango
 from autoscript_tem_microscope_client.enumerations import ProjectorMode
 
-from asyncroscopy.instruments.electron_microscope.auto_script import AutoScriptMicroscope
+from asyncroscopy.instruments.electron_microscope.auto_script import AutoScriptMicroscope, ApplicationServerException
 
 
 def step(nominal: float) -> types.SimpleNamespace:
@@ -69,7 +70,7 @@ def test_diffraction_switches_mode_and_puts_mode_and_length_back(monkeypatch) ->
     monkeypatch.setattr(AutoScriptMicroscope, "_acquire_camera_image", fake_camera)
     key = AutoScriptMicroscope._acquire_diffraction_image(microscope, 0.5, 512, 0.1, "BM-Ceta", "Full", 1, ".h5")
     assert key == "diffraction_image_1.h5"
-    assert seen == {"mode": ProjectorMode.DIFFRACTION, "length": 0.46, "kind": "diffraction_image",
+    assert seen == {"mode": ProjectorMode.DIFFRACTION, "length": 0.46, "kind": "diffraction",
                     "settings": (512, 0.1, "BM-Ceta", "Full", 1, ".h5")}
     assert optics.projector_mode == ProjectorMode.IMAGING and optics.camera_length.set == [0.46, 0.235]
 
@@ -251,5 +252,35 @@ def test_a_twin_without_a_camera_device_says_so(particles_twin_proxy: tango.Devi
 
 def test_the_tilt_twin_acquires_a_diffraction_pattern(tilt_twin_proxy: tango.DeviceProxy) -> None:
     pytest.importorskip("abtem", exc_type=ImportError)
-    key = tilt_twin_proxy.acquire_diffraction_image(0.235)
-    assert "diffraction" in key
+    h5py = pytest.importorskip("h5py")
+    with h5py.File(Path(tilt_twin_proxy.acquire_diffraction_image(0.25)), "r") as h5:
+        assert h5["image"].attrs["acquisition_type"] == "diffraction"
+        assert h5["image"].attrs["camera_length_m"] == pytest.approx(0.235)  # the nearest step
+
+
+class StemOptics:
+    """AutoScript optics in STEM mode, where reading the intensity is refused."""
+    optical_mode, is_accelerator_on, acceleration_voltage = "Stem", True, types.SimpleNamespace(value=2e5)
+    objective_lens_mode, projector_mode, spot_size_index, is_eftem_on = "HM", "Imaging", 5, False
+    beam_stopper = types.SimpleNamespace(insertion_state="Retracted")
+    blanker = types.SimpleNamespace(is_beam_blanked=False)
+    scan_rotation, scan_field_of_view = 0.0, 1e-7
+    aperture_mechanisms = types.SimpleNamespace(get_available=lambda: [])
+    deflectors = types.SimpleNamespace(get_available_deflectors=lambda: [])
+
+    @property
+    def intensity(self):
+        raise ApplicationServerException("Intensity is not available in STEM mode")
+
+    @property
+    def illumination_mode(self):
+        raise ApplicationServerException("IlluminationMode is only available on systems with three condenser lenses.")
+
+
+def test_get_parameters_works_in_stem_mode_on_two_condenser_systems() -> None:
+    microscope = driver(StemOptics())
+    microscope._microscope.service = types.SimpleNamespace(system=types.SimpleNamespace(name="twin"))
+    microscope._microscope.vacuum = types.SimpleNamespace(state="Ready", column_valves=types.SimpleNamespace(state="Opened"))
+    status = json.loads(AutoScriptMicroscope._get_parameters(microscope))
+    assert status["scan_field_of_view"] == 1e-7
+    assert not {"intensity", "magnification", "illumination_mode"} & status.keys()

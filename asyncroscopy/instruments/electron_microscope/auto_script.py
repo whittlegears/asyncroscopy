@@ -46,6 +46,9 @@ try:
 except ImportError:
     _AUTOSCRIPT_AVAILABLE = False
 
+    class ApplicationServerException(Exception):
+        """Stands in for AutoScript's server error when AutoScript is not installed."""
+
 AUTOSCRIPT_STEM_OUTPUT_DIRECTORY = Path(r"Y:\AutoScript TEM")
 
 
@@ -538,7 +541,6 @@ class AutoScriptMicroscope(ElectronMicroscope):
                 'beam_stopper': self._microscope.optics.beam_stopper.insertion_state,
                 'beam_blanker': self._microscope.optics.blanker.is_beam_blanked,
                 'is_eftem_on': self._microscope.optics.is_eftem_on,
-                'intensity': float(self._microscope.optics.intensity),
                 }
         try:
             status['illumination_mode'] = self._microscope.optics.illumination_mode
@@ -547,7 +549,8 @@ class AutoScriptMicroscope(ElectronMicroscope):
         if self._microscope.optics.optical_mode == 'Stem':
             status['scan_rotation'] = self._microscope.optics.scan_rotation
             status['scan_field_of_view'] = self._microscope.optics.scan_field_of_view
-        else:
+        else:  # AutoScript offers intensity and magnification in TEM mode only
+            status['intensity'] = float(self._microscope.optics.intensity)
             status['magnification'] = float(self._microscope.optics.magnification.value.nominal)
         for mechanism_type in self._microscope.optics.aperture_mechanisms.get_available():
             mechanism = self._microscope.optics.aperture_mechanisms.get_mechanism(mechanism_type)   
@@ -668,7 +671,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
             try:
                 lengths.value = nearest_step(lengths, camera_length, "camera length")
                 key = self._acquire_camera_image(imsize, exposure_time, detector, readout_area, frame_combining, output_format,
-                                                 kind="diffraction_image")
+                                                 kind="diffraction")
             finally:
                 put_back("camera length", lambda: setattr(lengths, "value", length))
         finally:
