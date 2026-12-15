@@ -858,6 +858,8 @@ class DigitalTwinTilt(CameraShowsDiffraction, DigitalTwin):
                 ],
                 "image_shift_m": self._image_shift.tolist(),
                 "beam_tilt_mrad": (self._beam_tilt * 1e3).tolist(),
+                "intensity": float(self._intensity),
+                "magnification": float(self._magnification),
                 "convergence_angle_mrad": float(self.convergence_angle_mrad),
                 "diffraction_image_size": int(self.diffraction_image_size),
                 "diffraction_max_angle_mrad": float(self.diffraction_max_angle_mrad),

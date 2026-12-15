@@ -38,6 +38,7 @@ try:
     from autoscript_tem_microscope_client.enumerations import EdsDetectorType
     from autoscript_tem_microscope_client.enumerations import RegionCoordinateSystem, ExposureTimeType
     from autoscript_tem_microscope_client.enumerations import ProjectorMode
+    from autoscript_core.common import ApplicationServerException
     from autoscript_tem_microscope_client.structures import Region, Rectangle
     from autoscript_tem_microscope_client.structures import StemAcquisitionSettings, EdsAcquisitionSettings, RunOptiStemSettings, CameraAcquisitionSettings
 
@@ -530,7 +531,6 @@ class AutoScriptMicroscope(ElectronMicroscope):
                 'is_accelerator_on': self._microscope.optics.is_accelerator_on,
                 'acceleration_voltage': self._microscope.optics.acceleration_voltage.value,
                 'optical_mode': self._microscope.optics.optical_mode,
-                'illumination_mode': self._microscope.optics.illumination_mode,
                 'objective_lens_mode': self._microscope.optics.objective_lens_mode,
                 'projector_mode': self._microscope.optics.projector_mode,
                 #'convergence_angle': self._microscope.optics.convergence_angle,
@@ -538,10 +538,17 @@ class AutoScriptMicroscope(ElectronMicroscope):
                 'beam_stopper': self._microscope.optics.beam_stopper.insertion_state,
                 'beam_blanker': self._microscope.optics.blanker.is_beam_blanked,
                 'is_eftem_on': self._microscope.optics.is_eftem_on,
+                'intensity': float(self._microscope.optics.intensity),
                 }
+        try:
+            status['illumination_mode'] = self._microscope.optics.illumination_mode
+        except ApplicationServerException:
+            pass  # AutoScript offers it only on microscopes with three condenser lenses
         if self._microscope.optics.optical_mode == 'Stem':
             status['scan_rotation'] = self._microscope.optics.scan_rotation
             status['scan_field_of_view'] = self._microscope.optics.scan_field_of_view
+        else:
+            status['magnification'] = float(self._microscope.optics.magnification.value.nominal)
         for mechanism_type in self._microscope.optics.aperture_mechanisms.get_available():
             mechanism = self._microscope.optics.aperture_mechanisms.get_mechanism(mechanism_type)   
             if not mechanism.is_enabled:
@@ -621,14 +628,8 @@ class AutoScriptMicroscope(ElectronMicroscope):
         """Apply beam tilt [x, y] in radians. A failure is raised, not only logged."""
         self._microscope.optics.deflectors.beam_tilt = (float(tilt[0]), float(tilt[1]))
 
-    def _get_intensity(self) -> float:
-        return float(self._microscope.optics.intensity)
-
     def _set_intensity(self, intensity: float) -> None:
         self._microscope.optics.intensity = float(intensity)
-
-    def _get_magnification(self) -> float:
-        return float(self._microscope.optics.magnification.value.nominal)
 
     def _set_magnification(self, magnification: float) -> None:
         steps = self._microscope.optics.magnification

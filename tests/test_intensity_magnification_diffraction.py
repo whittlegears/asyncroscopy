@@ -1,4 +1,5 @@
 """The intensity, magnification and diffraction commands, and the declared units of beam tilt."""
+import json
 import types
 
 import pytest
@@ -42,19 +43,17 @@ def driver(optics: types.SimpleNamespace) -> AutoScriptMicroscope:
     return microscope
 
 
-def test_intensity_reads_and_writes_autoscript_optics() -> None:
+def test_intensity_writes_autoscript_optics() -> None:
     optics = types.SimpleNamespace(intensity=1.0)
-    microscope = driver(optics)
-    AutoScriptMicroscope._set_intensity(microscope, 0.4)
+    AutoScriptMicroscope._set_intensity(driver(optics), 0.4)
     assert optics.intensity == pytest.approx(0.4)
-    assert AutoScriptMicroscope._get_intensity(microscope) == pytest.approx(0.4)
 
 
 def test_magnification_takes_the_nearest_step() -> None:
     optics = types.SimpleNamespace(magnification=Steps([8300, 46000, 190000], 190000))
     microscope = driver(optics)
     AutoScriptMicroscope._set_magnification(microscope, 50000)
-    assert AutoScriptMicroscope._get_magnification(microscope) == 46000
+    assert optics.magnification.value.nominal == 46000
 
 
 def test_diffraction_switches_mode_and_puts_mode_and_length_back(monkeypatch) -> None:
@@ -200,22 +199,24 @@ def test_the_commands_declare_their_units(auto_script_proxy: tango.DeviceProxy) 
         "set_beam_tilt", "get_beam_tilt", "set_intensity", "set_magnification", "acquire_diffraction_image")}
     assert "radians" in described["set_beam_tilt"].in_type_desc
     assert "radians" in described["get_beam_tilt"].out_type_desc
-    assert "0 to 1" in auto_script_proxy.command_query("get_intensity").out_type_desc
-    assert "46000" in auto_script_proxy.command_query("get_magnification").out_type_desc
+    assert "get_parameters reports it" in described["set_intensity"].in_type_desc
+    assert "get_parameters reports it" in described["set_magnification"].in_type_desc
     assert "saturate" in described["acquire_diffraction_image"].in_type_desc
     assert "0 to 1" in described["set_intensity"].in_type_desc
     assert "nearest available step" in described["set_magnification"].in_type_desc
     assert "meters" in described["acquire_diffraction_image"].in_type_desc
 
 
-def test_the_twin_records_intensity_and_the_nearest_magnification_step(twin_proxy: tango.DeviceProxy) -> None:
+def test_the_twin_reports_intensity_and_the_nearest_magnification_step(twin_proxy: tango.DeviceProxy) -> None:
+    def reported() -> dict:
+        return json.loads(twin_proxy.get_parameters())
+
     twin_proxy.set_intensity(0.35)
-    assert twin_proxy.get_intensity() == pytest.approx(0.35)
     twin_proxy.set_magnification(44000)
-    assert twin_proxy.get_magnification() == 46000
+    assert reported()["intensity"] == pytest.approx(0.35) and reported()["magnification"] == 46000
     with pytest.raises(tango.DevFailed, match="from 0 to 1"):
         twin_proxy.set_intensity(2.0)
-    assert twin_proxy.get_intensity() == pytest.approx(0.35)
+    assert reported()["intensity"] == pytest.approx(0.35)
     twin_proxy.set_intensity(1.0)  # the twin fixture is shared by the whole test session
     twin_proxy.set_magnification(190000)
 

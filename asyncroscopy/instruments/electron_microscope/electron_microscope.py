@@ -260,24 +260,15 @@ class ElectronMicroscope(Instrument):
             raise ValueError(f"beam tilt needs two values [x, y] in radians, got {len(tilt)}")
         self._set_beam_tilt(tilt)
 
-    @command(dtype_out=DevDouble, doc_out="Illumination (C2) intensity, from 0 to 1")
-    def get_intensity(self) -> float:
-        """Read the illumination (C2) intensity, from 0 to 1."""
-        return self._get_intensity()
-
-    @command(dtype_in=DevDouble, doc_in="Illumination (C2) intensity, from 0 to 1")
+    @command(dtype_in=DevDouble, doc_in="Illumination (C2) intensity, from 0 to 1; get_parameters reports it")
     def set_intensity(self, intensity: float) -> None:
         """Set the illumination (C2) intensity. Values outside 0 to 1 are refused, not clipped."""
         if not 0.0 <= intensity <= 1.0:
             raise ValueError(f"intensity must be from 0 to 1, got {intensity}")
         self._set_intensity(intensity)
 
-    @command(dtype_out=DevDouble, doc_out="Nominal magnification of the current step, for example 46000")
-    def get_magnification(self) -> float:
-        """Read the nominal magnification of the current step."""
-        return self._get_magnification()
-
-    @command(dtype_in=DevDouble, doc_in="Nominal magnification, for example 46000; the nearest available step is used")
+    @command(dtype_in=DevDouble, doc_in="Nominal magnification, for example 46000; the nearest available step is used. "
+                                             "get_parameters reports it")
     def set_magnification(self, magnification: float) -> None:
         """Set the magnification to the available step nearest the nominal value given."""
         if not (math.isfinite(magnification) and magnification > 0):
@@ -388,14 +379,8 @@ class ElectronMicroscope(Instrument):
             '_acquire_camera_image()',
         )
 
-    def _get_intensity(self) -> float:
-        tango.Except.throw_exception('UnsupportedCommand', 'This microscope does not support reading the intensity.', '_get_intensity()')
-
     def _set_intensity(self, intensity: float) -> None:
         tango.Except.throw_exception('UnsupportedCommand', 'This microscope does not support setting the intensity.', '_set_intensity()')
-
-    def _get_magnification(self) -> float:
-        tango.Except.throw_exception('UnsupportedCommand', 'This microscope does not support reading the magnification.', '_get_magnification()')
 
     def _set_magnification(self, magnification: float) -> None:
         tango.Except.throw_exception('UnsupportedCommand', 'This microscope does not support setting the magnification.', '_set_magnification()')

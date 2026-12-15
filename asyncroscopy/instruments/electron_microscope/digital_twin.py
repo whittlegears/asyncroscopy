@@ -669,15 +669,9 @@ class DigitalTwin(ElectronMicroscope):
         """Record the illumination intensity, from 0 to 1."""
         self._intensity = float(intensity)
 
-    def _get_intensity(self) -> float:
-        return self._intensity
-
     def _set_magnification(self, magnification: float) -> None:
         """Record the nearest available magnification step."""
         self._magnification = float(min(self.magnification_steps, key=lambda step: abs(step - magnification)))
-
-    def _get_magnification(self) -> float:
-        return self._magnification
 
     def _set_defocus(self, defocus) -> None:
         """Set defocus in meters."""
@@ -736,6 +730,8 @@ class DigitalTwin(ElectronMicroscope):
             "manufacturer": self._manufacturer,
             "stem_mode": bool(self._stem_mode),
             "defocus_m": float(self._defocus),
+            "intensity": float(self._intensity),
+            "magnification": float(self._magnification),
             "device_proxies": sorted(self._detector_proxies.keys()),
             "scan_detectors": ["haadf"],
             "spectrum_detectors": ["eds"],
