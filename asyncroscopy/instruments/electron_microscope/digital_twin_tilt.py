@@ -17,11 +17,12 @@ from asyncroscopy.data.data_writer import (
 )
 from asyncroscopy.instruments.electron_microscope.digital_twin import (
     DEFAULT_ACQUISITION_DIR,
+    CameraShowsDiffraction,
     DigitalTwin,
 )
 
 
-class DigitalTwinTilt(DigitalTwin):
+class DigitalTwinTilt(CameraShowsDiffraction, DigitalTwin):
     """Silicon FIB-lamella twin with an imperfect, displaced tilt axis."""
 
     acquisition_save_directory = device_property(
@@ -634,6 +635,7 @@ class DigitalTwinTilt(DigitalTwin):
             "exposure_time": float(exposure_time),
             "readout_area": str(readout_area),
             "frame_combining": int(frame_combining),
+            **self._camera_length_attrs(),
             "simulation": "ASE silicon + abTEM multislice",
             "electron_energy_ev": float(self.electron_energy_ev),
             "potential_sampling_angstrom": float(self.potential_sampling_angstrom),

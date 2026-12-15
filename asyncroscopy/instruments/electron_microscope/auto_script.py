@@ -632,7 +632,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
 
     def _set_magnification(self, magnification: float) -> None:
         steps = self._microscope.optics.magnification
-        steps.value = min(steps.available_values, key=lambda step: abs(step.nominal - magnification))
+        steps.value = nearest_step(steps, magnification, "magnification")
 
     def _acquire_diffraction_image(
         self,
@@ -644,22 +644,46 @@ class AutoScriptMicroscope(ElectronMicroscope):
         frame_combining: int = 1,
         output_format: str = ".h5",
     ) -> str:
-        """Switch the projector to diffraction, choose the nearest camera length, acquire, then put both back."""
+        """Switch the projector to diffraction, choose the nearest camera length, acquire, then put both back.
+
+        Each setting is put back even when an earlier step failed. If the acquisition failed, that error is the one
+        raised. If only putting a setting back failed, the error names the key of the pattern that was saved."""
         optics = self._microscope.optics
         mode = optics.projector_mode
-        optics.projector_mode = ProjectorMode.DIFFRACTION
+        problems: list[str] = []
+        key = None
+
+        def put_back(what: str, action) -> None:
+            try:
+                action()
+            except Exception as problem:
+                self.error_stream(f"Could not put back the {what}: {problem}")
+                problems.append(f"the {what} could not be put back: {problem}")
+
         try:
+            optics.projector_mode = ProjectorMode.DIFFRACTION
             lengths = optics.camera_length
             length = lengths.value
-            lengths.value = min(lengths.available_values, key=lambda step: abs(step.nominal - camera_length))
             try:
-                return self._acquire_camera_image(imsize, exposure_time, detector, readout_area, frame_combining, output_format,
-                                                  kind="diffraction_image")
+                lengths.value = nearest_step(lengths, camera_length, "camera length")
+                key = self._acquire_camera_image(imsize, exposure_time, detector, readout_area, frame_combining, output_format,
+                                                 kind="diffraction_image")
             finally:
-                lengths.value = length
+                put_back("camera length", lambda: setattr(lengths, "value", length))
         finally:
-            optics.projector_mode = mode
+            put_back("projector mode", lambda: setattr(optics, "projector_mode", mode))
+        if problems:
+            raise RuntimeError(f"the pattern was saved as {key}, but " + "; ".join(problems))
+        return key
     
+def nearest_step(steps, wanted: float, what: str):
+    """The available AutoScript step (magnification, camera length) whose nominal value is nearest the one wanted."""
+    available = list(steps.available_values)
+    if not available:
+        raise ValueError(f"no {what} steps are available in the current optical mode")
+    return min(available, key=lambda step: abs(step.nominal - wanted))
+
+
 # ----------------------------------------------------------------------
 # Server entry point
 # ----------------------------------------------------------------------

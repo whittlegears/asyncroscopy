@@ -22,6 +22,36 @@ from asyncroscopy.data.data_writer import save_acquisition
 DEFAULT_ACQUISITION_DIR = "outputs/tiled_acquisitions"
 
 
+# Camera lengths, in meters, that the twins offer for diffraction (the EDMORE TEM twin's list).
+CAMERA_LENGTHS_M = [0.0185, 0.0235, 0.0295, 0.038, 0.05, 0.063, 0.078, 0.096, 0.12, 0.145, 0.185, 0.235, 0.295, 0.38,
+                    0.46, 0.59, 0.73, 0.93, 1.15, 1.5, 2.05]
+
+
+class CameraShowsDiffraction:
+    """For twins whose camera image is a diffraction pattern. acquire_diffraction_image takes the nearest camera length
+    in CAMERA_LENGTHS_M and records it with the pattern; the simulated pattern's angular range does not change with it."""
+
+    def _acquire_diffraction_image(
+        self,
+        camera_length: float,
+        imsize: int,
+        exposure_time: float,
+        detector: str,
+        readout_area: str,
+        frame_combining: int = 1,
+        output_format: str = ".h5",
+    ) -> str:
+        self._camera_length = min(CAMERA_LENGTHS_M, key=lambda step: abs(step - camera_length))
+        try:
+            return self._acquire_camera_image(imsize, exposure_time, detector, readout_area, frame_combining, output_format)
+        finally:
+            self._camera_length = None
+
+    def _camera_length_attrs(self) -> dict:
+        length = getattr(self, "_camera_length", None)
+        return {} if length is None else {"camera_length_m": float(length)}
+
+
 class DigitalTwin(ElectronMicroscope):
     """
     Persistent ASE-backed sample simulation with stage-coupled viewport rendering.

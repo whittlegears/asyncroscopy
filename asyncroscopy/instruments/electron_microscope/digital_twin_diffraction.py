@@ -9,7 +9,7 @@ from ase.build import bulk
 from tango.server import device_property
 
 from asyncroscopy.data.data_writer import save_acquisition
-from asyncroscopy.instruments.electron_microscope.digital_twin import DEFAULT_ACQUISITION_DIR, DigitalTwin
+from asyncroscopy.instruments.electron_microscope.digital_twin import DEFAULT_ACQUISITION_DIR, CameraShowsDiffraction, DigitalTwin
 
 FOV_NM = 500.0
 FOV_M = FOV_NM * 1e-9
@@ -25,7 +25,7 @@ EDGE_LATTICE_CHANGE_FRACTION = 0.25
 AMORPHOUS_EDGE_WIDTH_PX = 5.0
 
 
-class DigitalTwinDiffraction(DigitalTwin):
+class DigitalTwinDiffraction(CameraShowsDiffraction, DigitalTwin):
     """Digital twin that pairs a HAADF nanoparticle overview with local diffraction."""
 
     acquisition_save_directory = device_property(
@@ -63,7 +63,6 @@ class DigitalTwinDiffraction(DigitalTwin):
         super().init_device()
         self._manufacturer = 'UTKTeam Diffraction Twin'
         self._fov = FOV_M
-        self._camera_length = None
 
     def _connect_detector_proxies(self) -> None:
         addresses: dict[str, str] = {
@@ -347,9 +346,7 @@ class DigitalTwinDiffraction(DigitalTwin):
             'readout_area': str(readout_area),
             'frame_combining': int(frame_combining),
         }
-        camera_length = getattr(self, '_camera_length', None)
-        if camera_length is not None:
-            attrs['camera_length_m'] = float(camera_length)
+        attrs.update(self._camera_length_attrs())
         if particle is not None:
             attrs.update(
                 {
@@ -373,24 +370,6 @@ class DigitalTwinDiffraction(DigitalTwin):
             dataset_attrs=attrs,
             output_format=output_format,
         )
-
-    def _acquire_diffraction_image(
-        self,
-        camera_length: float,
-        imsize: int,
-        exposure_time: float,
-        detector: str,
-        readout_area: str,
-        frame_combining: int = 1,
-        output_format: str = '.h5',
-    ) -> str:
-        """Simulate the pattern at the beam position. The camera length is recorded with it; the pattern's angular
-        range stays fixed at the twin's maximum angle."""
-        self._camera_length = float(camera_length)
-        try:
-            return self._acquire_camera_image(imsize, exposure_time, detector, readout_area, frame_combining, output_format)
-        finally:
-            self._camera_length = None
 
     def _acquire_scanned_image(
         self,

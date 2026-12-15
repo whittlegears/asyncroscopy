@@ -37,6 +37,8 @@ class Steps:
 def driver(optics: types.SimpleNamespace) -> AutoScriptMicroscope:
     microscope = AutoScriptMicroscope.__new__(AutoScriptMicroscope)
     microscope._microscope = types.SimpleNamespace(optics=optics)
+    microscope.logged = []
+    microscope.error_stream = microscope.logged.append  # Tango's logger needs a running device server
     return microscope
 
 
@@ -73,17 +75,95 @@ def test_diffraction_switches_mode_and_puts_mode_and_length_back(monkeypatch) ->
     assert optics.projector_mode == ProjectorMode.IMAGING and optics.camera_length.set == [0.46, 0.235]
 
 
-def test_diffraction_puts_the_mode_back_when_the_acquisition_fails(monkeypatch) -> None:
-    optics = types.SimpleNamespace(projector_mode=ProjectorMode.IMAGING)
-    optics.camera_length = Steps([0.235], 0.235, optics, ProjectorMode.DIFFRACTION)
+def broken(self, *settings, kind="camera_image"):
+    raise RuntimeError("camera lost")
 
-    def broken(self, *settings, kind="camera_image"):
-        raise RuntimeError("camera lost")
 
+def saved(self, *settings, kind="camera_image"):
+    return "diffraction_image_1.h5"
+
+
+def diffraction_optics(mode=ProjectorMode.IMAGING) -> types.SimpleNamespace:
+    optics = types.SimpleNamespace(projector_mode=mode)
+    optics.camera_length = Steps([0.096, 0.235, 0.46], 0.235, optics, ProjectorMode.DIFFRACTION)
+    return optics
+
+
+def test_diffraction_puts_mode_and_length_back_when_the_acquisition_fails(monkeypatch) -> None:
+    optics = diffraction_optics()
     monkeypatch.setattr(AutoScriptMicroscope, "_acquire_camera_image", broken)
     with pytest.raises(RuntimeError, match="camera lost"):
+        AutoScriptMicroscope._acquire_diffraction_image(driver(optics), 0.5, 512, 0.1, "BM-Ceta", "Full")
+    assert optics.projector_mode == ProjectorMode.IMAGING and optics.camera_length.set == [0.46, 0.235]
+
+
+def test_diffraction_already_in_diffraction_mode_stays_there(monkeypatch) -> None:
+    optics = diffraction_optics(ProjectorMode.DIFFRACTION)
+    monkeypatch.setattr(AutoScriptMicroscope, "_acquire_camera_image", saved)
+    AutoScriptMicroscope._acquire_diffraction_image(driver(optics), 0.1, 512, 0.1, "BM-Ceta", "Full")
+    assert optics.projector_mode == ProjectorMode.DIFFRACTION and optics.camera_length.value.nominal == 0.235
+
+
+class StuckLength(Steps):
+    """A camera length that accepts the first change and then refuses to change again."""
+
+    @Steps.value.setter
+    def value(self, chosen) -> None:
+        if self.set:
+            raise RuntimeError("camera length refused")
+        Steps.value.fset(self, chosen)
+
+
+def test_a_failed_restore_after_a_good_acquisition_names_the_saved_key(monkeypatch) -> None:
+    optics = types.SimpleNamespace(projector_mode=ProjectorMode.IMAGING)
+    optics.camera_length = StuckLength([0.235, 0.46], 0.235, optics, ProjectorMode.DIFFRACTION)
+    monkeypatch.setattr(AutoScriptMicroscope, "_acquire_camera_image", saved)
+    microscope = driver(optics)
+    with pytest.raises(RuntimeError, match="saved as diffraction_image_1.h5, but the camera length could not be put back"):
+        AutoScriptMicroscope._acquire_diffraction_image(microscope, 0.46, 512, 0.1, "BM-Ceta", "Full")
+    assert optics.projector_mode == ProjectorMode.IMAGING
+    assert microscope.logged == ["Could not put back the camera length: camera length refused"]
+
+
+def test_a_failed_acquisition_stays_the_error_when_the_restore_also_fails(monkeypatch) -> None:
+    optics = types.SimpleNamespace(projector_mode=ProjectorMode.IMAGING)
+    optics.camera_length = StuckLength([0.235, 0.46], 0.235, optics, ProjectorMode.DIFFRACTION)
+    monkeypatch.setattr(AutoScriptMicroscope, "_acquire_camera_image", broken)
+    with pytest.raises(RuntimeError, match="camera lost"):
+        AutoScriptMicroscope._acquire_diffraction_image(driver(optics), 0.46, 512, 0.1, "BM-Ceta", "Full")
+    assert optics.projector_mode == ProjectorMode.IMAGING
+
+
+def test_a_mode_switch_that_raises_after_switching_is_still_undone(monkeypatch) -> None:
+    class Optics:
+        def __init__(self):
+            self._mode, self.camera_length = ProjectorMode.IMAGING, None
+
+        @property
+        def projector_mode(self):
+            return self._mode
+
+        @projector_mode.setter
+        def projector_mode(self, mode):
+            self._mode = mode
+            if mode == ProjectorMode.DIFFRACTION:
+                raise TimeoutError("the reply timed out after the switch")
+
+    optics = Optics()
+    with pytest.raises(TimeoutError):
         AutoScriptMicroscope._acquire_diffraction_image(driver(optics), 0.235, 512, 0.1, "BM-Ceta", "Full")
     assert optics.projector_mode == ProjectorMode.IMAGING
+
+
+def test_no_available_steps_gives_a_clear_error_and_the_mode_comes_back(monkeypatch) -> None:
+    optics = types.SimpleNamespace(projector_mode=ProjectorMode.IMAGING)
+    optics.camera_length = Steps([0.235], 0.235, optics, ProjectorMode.DIFFRACTION)
+    optics.camera_length.available_values = []
+    with pytest.raises(ValueError, match="no camera length steps are available"):
+        AutoScriptMicroscope._acquire_diffraction_image(driver(optics), 0.235, 512, 0.1, "BM-Ceta", "Full")
+    assert optics.projector_mode == ProjectorMode.IMAGING
+    with pytest.raises(ValueError, match="no magnification steps are available"):
+        AutoScriptMicroscope._set_magnification(driver(types.SimpleNamespace(magnification=types.SimpleNamespace(available_values=[]))), 46000)
 
 
 def test_a_failed_beam_tilt_is_raised_not_only_logged() -> None:
@@ -103,8 +183,11 @@ def test_a_failed_beam_tilt_is_raised_not_only_logged() -> None:
 @pytest.mark.parametrize(("command", "value", "words"), [
     ("set_intensity", 1.5, "from 0 to 1"),
     ("set_intensity", -0.1, "from 0 to 1"),
-    ("set_magnification", 0.0, "must be positive"),
-    ("acquire_diffraction_image", -0.2, "must be positive"),
+    ("set_intensity", float("nan"), "from 0 to 1"),
+    ("set_magnification", 0.0, "positive number"),
+    ("set_magnification", float("inf"), "positive number"),
+    ("acquire_diffraction_image", -0.2, "positive number"),
+    ("acquire_diffraction_image", float("inf"), "positive number"),
     ("set_beam_tilt", [0.001], "two values"),
 ])
 def test_values_out_of_range_are_refused_before_the_microscope(auto_script_proxy: tango.DeviceProxy, command, value, words) -> None:
@@ -117,6 +200,9 @@ def test_the_commands_declare_their_units(auto_script_proxy: tango.DeviceProxy) 
         "set_beam_tilt", "get_beam_tilt", "set_intensity", "set_magnification", "acquire_diffraction_image")}
     assert "radians" in described["set_beam_tilt"].in_type_desc
     assert "radians" in described["get_beam_tilt"].out_type_desc
+    assert "0 to 1" in auto_script_proxy.command_query("get_intensity").out_type_desc
+    assert "46000" in auto_script_proxy.command_query("get_magnification").out_type_desc
+    assert "saturate" in described["acquire_diffraction_image"].in_type_desc
     assert "0 to 1" in described["set_intensity"].in_type_desc
     assert "nearest available step" in described["set_magnification"].in_type_desc
     assert "meters" in described["acquire_diffraction_image"].in_type_desc
@@ -130,6 +216,8 @@ def test_the_twin_records_intensity_and_the_nearest_magnification_step(twin_prox
     with pytest.raises(tango.DevFailed, match="from 0 to 1"):
         twin_proxy.set_intensity(2.0)
     assert twin_proxy.get_intensity() == pytest.approx(0.35)
+    twin_proxy.set_intensity(1.0)  # the twin fixture is shared by the whole test session
+    twin_proxy.set_magnification(190000)
 
 
 def test_a_twin_without_diffraction_refuses_rather_than_return_another_image(twin_proxy: tango.DeviceProxy) -> None:
@@ -147,9 +235,20 @@ def test_the_diffraction_twin_saves_a_pattern_with_its_camera_length(tmp_path) -
     twin._particle_id_map = np.zeros((64, 64), dtype=np.int16)
     twin._rattle_map = np.zeros((64, 64), dtype=np.float32)
     twin._particle_records_base = []
-    saved = twin._acquire_diffraction_image(0.46, 32, 0.1, "BM-Ceta", "Full")
-    with h5py.File(saved, "r") as h5:
+    path = twin._acquire_diffraction_image(0.5, 32, 0.1, "BM-Ceta", "Full")
+    with h5py.File(path, "r") as h5:
         assert h5["image"].attrs["acquisition_type"] == "diffraction"
-        assert h5["image"].attrs["camera_length_m"] == pytest.approx(0.46)
+        assert h5["image"].attrs["camera_length_m"] == pytest.approx(0.46)  # the nearest step, as on AutoScript
         assert h5["image"][()].shape == (32, 32)
     assert twin._camera_length is None
+
+
+def test_a_twin_without_a_camera_device_says_so(particles_twin_proxy: tango.DeviceProxy) -> None:
+    with pytest.raises(tango.DevFailed, match="No camera device"):
+        particles_twin_proxy.acquire_diffraction_image(0.235)
+
+
+def test_the_tilt_twin_acquires_a_diffraction_pattern(tilt_twin_proxy: tango.DeviceProxy) -> None:
+    pytest.importorskip("abtem", exc_type=ImportError)
+    key = tilt_twin_proxy.acquire_diffraction_image(0.235)
+    assert "diffraction" in key

@@ -11,6 +11,7 @@ implementation, typically a DATA/Tiled unique id.
 """
 
 import json
+import math
 from abc import abstractmethod
 from typing import Optional
 
@@ -279,17 +280,22 @@ class ElectronMicroscope(Instrument):
     @command(dtype_in=DevDouble, doc_in="Nominal magnification, for example 46000; the nearest available step is used")
     def set_magnification(self, magnification: float) -> None:
         """Set the magnification to the available step nearest the nominal value given."""
-        if not magnification > 0:
-            raise ValueError(f"magnification must be positive, got {magnification}")
+        if not (math.isfinite(magnification) and magnification > 0):
+            raise ValueError(f"magnification must be a positive number, got {magnification}")
         self._set_magnification(magnification)
 
-    @command(dtype_in=DevDouble, dtype_out=str, doc_in="Camera length in meters, for example 0.235; the nearest available length is used",
+    @command(dtype_in=DevDouble, dtype_out=str,
+             doc_in="Camera length in meters, for example 0.235; the nearest available length is used. The camera "
+                    "device's exposure time is used: keep it short, because the direct beam can saturate the camera",
              doc_out=IMAGE_KEY)
     def acquire_diffraction_image(self, camera_length: float) -> str:
         """Acquire a diffraction pattern with the camera device's settings, then return to the projector mode before."""
-        if not camera_length > 0:
-            raise ValueError(f"camera length must be positive in meters, got {camera_length}")
+        if not (math.isfinite(camera_length) and camera_length > 0):
+            raise ValueError(f"camera length must be a positive number of meters, got {camera_length}")
         camera = self._detector_proxies.get('camera')
+        if camera is None:
+            tango.Except.throw_exception('NoCamera', 'No camera device is configured for this microscope.',
+                                         'acquire_diffraction_image()')
         return self._acquire_diffraction_image(
             camera_length,
             camera.imsize,
