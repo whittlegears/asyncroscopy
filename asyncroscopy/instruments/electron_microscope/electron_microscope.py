@@ -15,7 +15,7 @@ from abc import abstractmethod
 from typing import Optional
 
 import tango
-from tango import AttrWriteType, DevEncoded, DevFloat, DevString, DevState, DevVarFloatArray, DevVarStringArray
+from tango import AttrWriteType, DevDouble, DevEncoded, DevFloat, DevString, DevState, DevVarFloatArray, DevVarStringArray
 from tango.server import attribute, command, device_property
 
 from asyncroscopy.data.data_writer import IMAGE_KEY, SPECTRUM_KEY
@@ -247,15 +247,58 @@ class ElectronMicroscope(Instrument):
         """Get the image shiftas [x, y] in m."""
         return self._get_image_shift()
     
-    @command(dtype_out=DevVarFloatArray)
+    @command(dtype_out=DevVarFloatArray, doc_out="Beam tilt [x, y] in radians")
     def get_beam_tilt(self):
-        """Get the current beam tilt as [alpha, beta] in radian."""
+        """Get the current beam tilt as [x, y] in radians."""
         return self._get_beam_tilt()
 
-    @command(dtype_in=DevVarFloatArray)
+    @command(dtype_in=DevVarFloatArray, doc_in="Beam tilt [x, y] in radians, for example [0.001, 0.0] for 1 mrad in x")
     def set_beam_tilt(self, tilt):
-        """Set the beam tilt to [x_tilt, y_tilt] in radian."""
+        """Set the beam tilt to [x, y] in radians."""
+        if len(tilt) != 2:
+            raise ValueError(f"beam tilt needs two values [x, y] in radians, got {len(tilt)}")
         self._set_beam_tilt(tilt)
+
+    @command(dtype_out=DevDouble, doc_out="Illumination (C2) intensity, from 0 to 1")
+    def get_intensity(self) -> float:
+        """Read the illumination (C2) intensity, from 0 to 1."""
+        return self._get_intensity()
+
+    @command(dtype_in=DevDouble, doc_in="Illumination (C2) intensity, from 0 to 1")
+    def set_intensity(self, intensity: float) -> None:
+        """Set the illumination (C2) intensity. Values outside 0 to 1 are refused, not clipped."""
+        if not 0.0 <= intensity <= 1.0:
+            raise ValueError(f"intensity must be from 0 to 1, got {intensity}")
+        self._set_intensity(intensity)
+
+    @command(dtype_out=DevDouble, doc_out="Nominal magnification of the current step, for example 46000")
+    def get_magnification(self) -> float:
+        """Read the nominal magnification of the current step."""
+        return self._get_magnification()
+
+    @command(dtype_in=DevDouble, doc_in="Nominal magnification, for example 46000; the nearest available step is used")
+    def set_magnification(self, magnification: float) -> None:
+        """Set the magnification to the available step nearest the nominal value given."""
+        if not magnification > 0:
+            raise ValueError(f"magnification must be positive, got {magnification}")
+        self._set_magnification(magnification)
+
+    @command(dtype_in=DevDouble, dtype_out=str, doc_in="Camera length in meters, for example 0.235; the nearest available length is used",
+             doc_out=IMAGE_KEY)
+    def acquire_diffraction_image(self, camera_length: float) -> str:
+        """Acquire a diffraction pattern with the camera device's settings, then return to the projector mode before."""
+        if not camera_length > 0:
+            raise ValueError(f"camera length must be positive in meters, got {camera_length}")
+        camera = self._detector_proxies.get('camera')
+        return self._acquire_diffraction_image(
+            camera_length,
+            camera.imsize,
+            camera.exposure_time,
+            camera.camera_detector,
+            camera.readout_area,
+            camera.frame_combining,
+            camera.output_format,
+        )
 
     @command(dtype_out=DevVarFloatArray)
     def get_diffraction_shift(self):
@@ -337,6 +380,35 @@ class ElectronMicroscope(Instrument):
             'UnsupportedCommand',
             'This microscope does not support camera image acquisition.',
             '_acquire_camera_image()',
+        )
+
+    def _get_intensity(self) -> float:
+        tango.Except.throw_exception('UnsupportedCommand', 'This microscope does not support reading the intensity.', '_get_intensity()')
+
+    def _set_intensity(self, intensity: float) -> None:
+        tango.Except.throw_exception('UnsupportedCommand', 'This microscope does not support setting the intensity.', '_set_intensity()')
+
+    def _get_magnification(self) -> float:
+        tango.Except.throw_exception('UnsupportedCommand', 'This microscope does not support reading the magnification.', '_get_magnification()')
+
+    def _set_magnification(self, magnification: float) -> None:
+        tango.Except.throw_exception('UnsupportedCommand', 'This microscope does not support setting the magnification.', '_set_magnification()')
+
+    def _acquire_diffraction_image(
+        self,
+        camera_length: float,
+        imsize: int,
+        exposure_time: float,
+        detector: str,
+        readout_area: str,
+        frame_combining: int = 1,
+        output_format: str = '.h5',
+    ) -> str:
+        """Vendor-specific diffraction acquisition implementation."""
+        tango.Except.throw_exception(
+            'UnsupportedCommand',
+            'This microscope does not support diffraction image acquisition.',
+            '_acquire_diffraction_image()',
         )
 
     def _acquire_scanned_data_advanced(self, imsize: int, dwell_time: float, detector: str, scan_region: list[float]) -> str:

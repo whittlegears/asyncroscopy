@@ -71,6 +71,12 @@ class DigitalTwin(ElectronMicroscope):
         default_value="",
         doc="Optional Tango device address for the DATA device, e.g. 'asyncroscopy/data/default'.",
     )
+    magnification_steps = device_property(
+        dtype=(float,),
+        default_value=[8300.0, 11000.0, 14000.0, 17500.0, 21500.0, 28500.0, 36000.0, 46000.0, 190000.0],
+        doc="Nominal magnification steps the twin offers; set_magnification picks the nearest. "
+        "The twin records the magnification and intensity but does not change its images with them.",
+    )
 
     manufacturer = attribute(
         label="DigitalTwin",
@@ -100,6 +106,8 @@ class DigitalTwin(ElectronMicroscope):
         self._beam_pos_x = 0.5
         self._beam_pos_y = 0.5
         self._defocus = 0.0
+        self._intensity = 1.0
+        self._magnification = float(self.magnification_steps[-1])
         self._imsize = 512
         self._fov = 200e-10  # meters
         self._stage_position = np.zeros(5, dtype=np.float64)  # x, y, z, alpha, beta
@@ -626,6 +634,20 @@ class DigitalTwin(ElectronMicroscope):
     def _set_fov(self, fov) -> None:
         """Set the field of view in meters."""
         self._fov = float(fov)
+
+    def _set_intensity(self, intensity: float) -> None:
+        """Record the illumination intensity, from 0 to 1."""
+        self._intensity = float(intensity)
+
+    def _get_intensity(self) -> float:
+        return self._intensity
+
+    def _set_magnification(self, magnification: float) -> None:
+        """Record the nearest available magnification step."""
+        self._magnification = float(min(self.magnification_steps, key=lambda step: abs(step - magnification)))
+
+    def _get_magnification(self) -> float:
+        return self._magnification
 
     def _set_defocus(self, defocus) -> None:
         """Set defocus in meters."""

@@ -37,6 +37,7 @@ try:
     from autoscript_tem_microscope_client import TemMicroscopeClient
     from autoscript_tem_microscope_client.enumerations import EdsDetectorType
     from autoscript_tem_microscope_client.enumerations import RegionCoordinateSystem, ExposureTimeType
+    from autoscript_tem_microscope_client.enumerations import ProjectorMode
     from autoscript_tem_microscope_client.structures import Region, Rectangle
     from autoscript_tem_microscope_client.structures import StemAcquisitionSettings, EdsAcquisitionSettings, RunOptiStemSettings, CameraAcquisitionSettings
 
@@ -280,6 +281,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
         readout_area: str,
         frame_combining: int = 1,
         output_format: str = ".h5",
+        kind: str = "camera_image",
     ) -> str:
         """
         Call advanced AutoScript camera acquisition, save the adorned image,
@@ -303,7 +305,7 @@ class AutoScriptMicroscope(ElectronMicroscope):
         return save_acquisition(
             self,
             data_server,
-            "camera_image",
+            kind,
             str(detector),
             adorned,
             output_format=output_format,
@@ -616,13 +618,47 @@ class AutoScriptMicroscope(ElectronMicroscope):
         return np.array([tilt .x, tilt.y])
 
     def _set_beam_tilt(self, tilt):
-        """Apply beam tilt in radians."""
-        x_tilt = float(tilt[0])
-        y_tilt = float(tilt[1])
+        """Apply beam tilt [x, y] in radians. A failure is raised, not only logged."""
+        self._microscope.optics.deflectors.beam_tilt = (float(tilt[0]), float(tilt[1]))
+
+    def _get_intensity(self) -> float:
+        return float(self._microscope.optics.intensity)
+
+    def _set_intensity(self, intensity: float) -> None:
+        self._microscope.optics.intensity = float(intensity)
+
+    def _get_magnification(self) -> float:
+        return float(self._microscope.optics.magnification.value.nominal)
+
+    def _set_magnification(self, magnification: float) -> None:
+        steps = self._microscope.optics.magnification
+        steps.value = min(steps.available_values, key=lambda step: abs(step.nominal - magnification))
+
+    def _acquire_diffraction_image(
+        self,
+        camera_length: float,
+        imsize: int,
+        exposure_time: float,
+        detector: str,
+        readout_area: str,
+        frame_combining: int = 1,
+        output_format: str = ".h5",
+    ) -> str:
+        """Switch the projector to diffraction, choose the nearest camera length, acquire, then put both back."""
+        optics = self._microscope.optics
+        mode = optics.projector_mode
+        optics.projector_mode = ProjectorMode.DIFFRACTION
         try:
-            self._microscope.optics.deflectors.beam_tilt = (x_tilt, y_tilt)
-        except Exception as e:
-            self.error_stream(f"Failed to set beam tilt: {e}")
+            lengths = optics.camera_length
+            length = lengths.value
+            lengths.value = min(lengths.available_values, key=lambda step: abs(step.nominal - camera_length))
+            try:
+                return self._acquire_camera_image(imsize, exposure_time, detector, readout_area, frame_combining, output_format,
+                                                  kind="diffraction_image")
+            finally:
+                lengths.value = length
+        finally:
+            optics.projector_mode = mode
     
 # ----------------------------------------------------------------------
 # Server entry point
